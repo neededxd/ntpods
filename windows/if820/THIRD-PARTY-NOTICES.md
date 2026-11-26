@@ -1,0 +1,13 @@
+# Source and third-party notices
+
+This project is derived from the Pico 2 W work retained under `../pico2w/`. Preserve source notices and the licenses of each component.
+
+- AirPods AACP and AAC-ELD integration: `han-um/USBPods-Pico2W-2-way-audio-implement`, base commit `d18d083bc52de3143d8d922c4abaae865cc0dc28`, GPL-3.0-only, with earlier USBPods and librepods attribution in the copied source.
+- Heart-rate RTBuddy decoding, start/stop frames and confidence checks: ported from `arctumn/ntpods` Windows daemon (`aap.rs`, `hr.rs`, `main.rs`), base commit `188e45df20259b616ce155be812086259d1a2488`, including its LibrePods attribution. Original source notices and GPL licensing apply.
+- Bluetooth stack: BlueKitchen BTstack, commit `9edb5d82ea6ec4466a393415d65030929330acdf`. Its license permits personal noncommercial use and has separate commercial licensing terms. See `deps/btstack/LICENSE` and individual source headers.
+- USB Audio descriptor template: TinyUSB/Ha Thach/Jerzy Kasenberg, MIT, with notices retained in `firmware/usb_descriptors.h`.
+- Raspberry Pi Pico SDK 2.1.1 and its bundled TinyUSB: respective upstream licenses, retained in the sibling project's SDK checkout. RAM flash-reader routines are adapted from Raspberry Pi's BSD-3-Clause SDK source.
+- Fraunhofer FDK-AAC and Sony LDAC: respective upstream licenses retained in the sibling `../pico2w/firmware/3rd-party/` sources, statically linked into the Windows companion.
+- Ezurio radio and recovery firmware and flasher: separately obtained vendor inputs under `tools/ezurio`, with pinned hashes in `scripts/dongle_admin.py`. Vendor binaries are excluded from this source checkout and are distinct from this project's source license. See `VENDOR-INPUTS.md`.
+
+The locally built USB firmware and companion are for the user's development setup. USB VID `CAFE` is a development identifier, not an assigned commercial product identity.

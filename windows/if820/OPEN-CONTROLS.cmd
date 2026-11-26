@@ -1,0 +1,3 @@
+@echo off
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0scripts\Open-Controls.ps1" %*
+if errorlevel 1 pause

@@ -1,0 +1,77 @@
+NTPods - Ezurio Vela IF820 USB dongle (450-00185)
+
+Windows uses its built-in USB Audio and USB serial drivers.
+Secure Boot can stay enabled. Do not run the parent project's driver installer.
+
+CURRENT STATUS (2026-11-26)
+USB speaker and microphone loaded Microsoft's usbaudio2 driver on the connected
+dongle. Simultaneous USB playback/capture passed with Secure Boot enabled.
+Bluetooth controller startup now passes through the custom bridge at 3 Mbps;
+the Windows companion discovers and pairs with the AirPods Pro 3. Automatic
+reconnect using the saved bond and left/right/case battery telemetry passed.
+Stereo AAC-ELD playback and the real AirPods microphone passed a short
+simultaneous test. The user confirmed clear, continuous sound in both earbuds.
+There were no playback drops/underruns or microphone decode errors during that
+run. Long calls have not been tested. ANC control passed with earbuds worn.
+Live heart-rate readings and immediate clearing when disabled also passed on
+the physical AirPods while both earbuds were worn.
+The user confirmed batteries and live BPM in the updated control panel.
+The later roughly two-minute sensor session recorded two additional USB
+microphone underruns with no playback; microphone decoding remained error-free.
+Long-session stability is not established.
+
+FIRST SETUP
+The Bluetooth radio needs Ezurio HCI firmware before the RP2040 USB bridge is
+installed. Follow README.md's initial-setup sequence. Retain the verified stock
+backup in backups/. FLASH-DONGLE.cmd validates and installs the RP2040 bridge
+onto the exact selected dongle; it does not program the radio by itself.
+
+FIRST PAIRING AND DAILY AUDIO USE
+1. Plug in the dongle and run OPEN-CONTROLS.cmd.
+2. Saved AirPods reconnect automatically; continue at step 5 when connected.
+   With no saved AirPods, the companion starts scanning automatically.
+3. Put both AirPods Pro 3 in their case and leave the lid open near the dongle.
+   Double-tap the FRONT of the case until the light flashes WHITE.
+4. Leave the lid open while the companion discovers and connects to the AirPods.
+   Pair AirPods starts a fresh search if needed. Show diagnostics opens the log.
+5. After connection, select NTPods IF820 Audio as Windows sound output and input.
+6. Keep the control panel running. Minimizing is fine; closing it stops audio.
+
+The panel implements listening modes, batteries, pairing and reconnecting.
+Battery values stay -- until reported by the AirPods; the companion retries
+missing notification subscriptions. The case can remain unknown while closed.
+Wear both earbuds when changing noise cancellation; the panel shows the mode
+reported by the AirPods after the command.
+Pair with the dongle companion, not Windows Bluetooth settings. Discovery
+currently selects audio devices whose advertised name includes "AirPods".
+See README.md for Apple's Pro 3 pairing instructions and the current limits.
+
+EXPERIMENTAL LIVE HEART RATE
+After the AirPods controls connect, wear the earbuds and select Enable heart
+rate. The card waits for a fresh, sufficiently confident sensor reading before
+showing BPM. Readings older than five seconds clear automatically. This is off
+each time the companion starts. Normal panel use writes no BPM history to disk;
+explicit companion debug/test logs can contain samples.
+Physical sensor readings, live-panel handoff and protocol/UI tests pass.
+Extended workout sessions have not been tested.
+
+AUTOMATIC START AT WINDOWS SIGN-IN
+Run ENABLE-AUTOSTART.cmd to start the panel minimized when you sign in. It waits
+for the dongle and starts the companion automatically. Restore the panel from
+the Windows taskbar. Run DISABLE-AUTOSTART.cmd to remove this startup shortcut.
+This is per-user and needs no administrator rights. Disable it before moving
+the project folder, then re-enable from the new location.
+
+UPDATING THE BRIDGE
+Quit the main app and close the standalone panel, then run:
+FLASH-DONGLE.cmd -ExpectedSerial YOUR_APPLICATION_SERIAL -BootloaderSerial YOUR_BOOTLOADER_SERIAL
+Replace both placeholders with your dongle's actual identifiers. They differ.
+Custom firmware can enter BOOTSEL automatically. Recovery: hold the dongle's
+BOOTSEL pinhole while inserting it. No hardware target is selected by default.
+
+This source checkout excludes binaries and device-specific backups. Build the
+host and bridge first; see README.md and VENDOR-INPUTS.md for setup requirements.
+
+Short AirPods duplex, pairing/reconnect, batteries, ANC and live heart-rate
+sensor operation are validated.
+See README.md for architecture, current scope, source builds and recovery.
