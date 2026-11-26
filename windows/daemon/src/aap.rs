@@ -501,30 +501,63 @@ pub fn parse_ear_detection(data: &[u8]) -> Option<(EarStatus, EarStatus)> {
     }
 }
 
-/// Device metadata (from the iOS capture) parsed from the 0x1D packet: model
-/// number, firmware version and serial. The payload is a short header then a run
-/// of NUL-terminated ASCII strings in a stable order:
-/// `[name, model, manufacturer, serial, firmware, …]` (see `AAP Definitions.md`
-/// → "0x1D — device identity"). Best-effort — returns None if it can't be read.
+/// Identity fields are NUL-delimited UTF-8. Preserve every field position,
+/// including empty/invalid fields: filtering out a Unicode name shifts all
+/// later values. Anchor on the model/manufacturer pair after the binary prefix.
+fn identity_fields(data: &[u8]) -> Option<(Vec<Option<&str>>, usize)> {
+    if data.len()<8 || data.len()>4092 || data[..4]!=HEADER || data[4]!=0x1d || data[5]!=0 {return None;}
+    let fields: Vec<_>=data[6..].split(|b|*b==0).map(|bytes| {
+        std::str::from_utf8(bytes).ok().filter(|s|s.len()<=128 && !s.chars().any(char::is_control))
+    }).collect();
+    let manufacturer=(1..fields.len()).find(|&i| {
+        fields[i]==Some("Apple Inc.") && fields[i-1].is_some_and(|model| {
+            model.len()==5 && model.starts_with('A') && model[1..].bytes().all(|b|b.is_ascii_digit())
+        })
+    })?;
+    Some((fields,manufacturer))
+}
+
+/// Device model, first firmware-version field, and case serial from 0x001D.
+/// Binary headers, unknown fields and UTF-8 names cannot change those positions.
 pub fn parse_metadata(data: &[u8]) -> Option<(String, String, String)> {
-    if data.len() < 8 || data[..4] != HEADER || data[4] != 0x1D {
-        return None;
+    let (fields,manufacturer)=identity_fields(data)?;
+    let model=fields[manufacturer-1]?.to_owned();
+    let serial=fields.get(manufacturer+1).copied().flatten().unwrap_or_default().to_owned();
+    let firmware=fields.get(manufacturer+2).copied().flatten().unwrap_or_default().to_owned();
+    Some((model,firmware,serial))
+}
+
+/// The user-visible UTF-8 name immediately precedes the model field.
+pub fn parse_device_name(data: &[u8]) -> Option<String> {
+    let (fields,manufacturer)=identity_fields(data)?;
+    fields.get(manufacturer.checked_sub(2)?).copied().flatten()
+        .filter(|name|!name.trim().is_empty()).map(str::to_owned)
+}
+
+#[cfg(test)] mod identity_tests {
+    use super::*;
+    fn identity(name: &[u8], serial: &[u8]) -> Vec<u8> {
+        let mut p=vec![4,0,4,0,0x1d,0,2,0xd5,0,4,0];
+        for field in [name,b"A3063",b"Apple Inc.",serial,b"9B123",b"91.3431046004000000.29",b"1.0.0"] {p.extend_from_slice(field);p.push(0);}
+        p
     }
-    // Collect the NUL-separated printable-ASCII strings, in order. The binary
-    // blocks (digest, timestamps) come after the fields we want, so index-based
-    // lookup is stable for the first few strings.
-    let strings: Vec<String> = data[6..]
-        .split(|&b| b == 0)
-        .filter(|s| s.len() >= 3 && s.iter().all(|&c| c.is_ascii_graphic() || c == b' '))
-        .map(|s| String::from_utf8_lossy(s).into_owned())
-        .collect();
-    let model = strings.get(1).cloned().unwrap_or_default();
-    let serial = strings.get(3).cloned().unwrap_or_default();
-    let firmware = strings.get(4).cloned().unwrap_or_default();
-    if model.is_empty() && firmware.is_empty() {
-        return None;
+    #[test] fn unicode_name_does_not_shift_model_serial_or_firmware() {
+        let name="Example\u{2019}s AirPods Pro";
+        let packet=identity(name.as_bytes(),b"TESTSERIAL42");
+        assert_eq!(parse_device_name(&packet).as_deref(),Some(name));
+        assert_eq!(parse_metadata(&packet),Some(("A3063".into(),"9B123".into(),"TESTSERIAL42".into())));
     }
-    Some((model, firmware, serial))
+    #[test] fn identity_positions_survive_invalid_or_empty_fields() {
+        for name in [b"".as_slice(),b"\xff"] {
+            let p=identity(name,b"");
+            assert_eq!(parse_metadata(&p),Some(("A3063".into(),"9B123".into(),String::new())));
+            assert!(parse_device_name(&p).is_none());
+        }
+        let p=identity(b"A",b"TESTSERIAL42");assert_eq!(parse_device_name(&p).as_deref(),Some("A"));
+        let mut wrong=p.clone();wrong[4]=0x09;assert!(parse_metadata(&wrong).is_none());
+        let mut wrong=p.clone();wrong.resize(4093,0);assert!(parse_metadata(&wrong).is_none());
+        let mut wrong=p.clone();let i=wrong.windows(10).position(|w|w==b"Apple Inc.").unwrap();wrong[i]=b'X';assert!(parse_metadata(&wrong).is_none());
+    }
 }
 
 /// If `data` reports the listening mode (control command 0x09, id 0x0D),

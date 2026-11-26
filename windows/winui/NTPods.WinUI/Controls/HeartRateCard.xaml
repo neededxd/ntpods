@@ -18,6 +18,9 @@
             <ToggleSwitch OnContent="{Binding [Toggle_On], Source={StaticResource Loc}}" OffContent="{Binding [Toggle_Off], Source={StaticResource Loc}}" x:Name="HeartRateSwitch"
                           Header="{Binding [HeartRateSwitch_Header], Source={StaticResource Loc}}"
                           Toggled="HeartRate_Toggled" />
+            <TextBlock x:Name="HeartRateStatus" TextWrapping="Wrap"
+                       Style="{ThemeResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <!-- Current BPM on the left, min/avg/max of the window on the right. -->
             <Grid ColumnSpacing="16">
                 <Grid.ColumnDefinitions>

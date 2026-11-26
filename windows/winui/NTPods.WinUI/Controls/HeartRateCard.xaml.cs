@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Diagnostics;
 using NTPods.WinUI.Ipc;
 using NTPods.WinUI.Services;
 using Microsoft.UI.Xaml;
@@ -14,8 +15,8 @@ namespace NTPods.WinUI.Controls;
 
 /// Heart-rate monitoring toggle + BPM readout + a full-width graph (AirPods Pro 3).
 /// The graph shows either the live stream (last minute) or a past session read
-/// from the daemon's heart-rate database. The toggle is user-driven — the snapshot
-/// has no "monitoring on" flag, only the BPM value — so Update touches only the reading.
+/// from the daemon's heart-rate database. Current daemons report the monitoring
+/// intent and sample age; the UI also expires a value if the event stream stalls.
 public sealed partial class HeartRateCard : UserControl
 {
     // Live: the last minute at the stream's 1 Hz. Scaling follows HeartRateMiniGraph
@@ -28,6 +29,8 @@ public sealed partial class HeartRateCard : UserControl
 
     private bool _applying;
     private ushort? _latestBpm;
+    private Snapshot? _snapshot;
+    private long _receivedAt;
     private readonly List<(DateTime At, ushort Bpm)> _live = new();
     // The picker's entries after "Live" (index 0); null = live.
     private readonly List<HeartRateHistory.Session> _sessions = new();
@@ -60,9 +63,19 @@ public sealed partial class HeartRateCard : UserControl
         _applying = true;
         try
         {
-            _latestBpm = s.HeartRate;
-            HeartRateBpm.Text = s.HeartRate is ushort bpm ? bpm.ToString() : "—";
-            if (s.HeartRate is not null && !_sampler.IsEnabled) _sampler.Start();
+            _snapshot = s;
+            _receivedAt = Stopwatch.GetTimestamp();
+            if (s.HeartRateEnabled is bool enabled) HeartRateSwitch.IsOn = enabled;
+            if (!s.Connected) HeartRateSwitch.IsOn = false;
+            RefreshReading();
+            if (HeartRateSwitch.IsOn || _latestBpm.HasValue)
+                _sampler.Start();
+            else
+            {
+                _sampler.Stop();
+                _live.Clear();
+                if (_session is null) DrawGraph();
+            }
         }
         finally
         {
@@ -76,6 +89,7 @@ public sealed partial class HeartRateCard : UserControl
         Client?.SetHeartRate(HeartRateSwitch.IsOn);
         if (HeartRateSwitch.IsOn)
         {
+            HeartRateStatus.Text = "Starting heart-rate monitoring…";
             _sampler.Start();
             return;
         }
@@ -83,11 +97,36 @@ public sealed partial class HeartRateCard : UserControl
         _latestBpm = null;
         _live.Clear();
         HeartRateBpm.Text = "—";
+        HeartRateStatus.Text = "Heart-rate monitoring is off.";
         DrawGraph();
+    }
+
+    private void RefreshReading()
+    {
+        if (_snapshot is not { } s) return;
+        long elapsed = (long)Stopwatch.GetElapsedTime(_receivedAt).TotalMilliseconds;
+        _latestBpm = HeartRateReading.FreshBpm(s, elapsed);
+        HeartRateBpm.Text = _latestBpm?.ToString() ?? "—";
+        HeartRateStatus.Text = !s.Connected ? "Connect your AirPods to monitor heart rate."
+            : s.HeartRateEnabled == false ? "Heart-rate monitoring is off."
+            : _latestBpm.HasValue ? "Live reading"
+            : s.HeartRateState switch
+            {
+                "warming_up" => "Warming up. Keep both AirPods in your ears.",
+                "connecting" => "Starting heart-rate monitoring…",
+                "unavailable" => "No reading. Wear both AirPods, then turn monitoring off and on to retry.",
+                "error" => "Heart-rate monitoring could not start. Turn it off and on to retry.",
+                "disabled" => "Heart-rate monitoring is off.",
+                _ => "Waiting for a fresh heart-rate reading…",
+            };
     }
 
     private void Sample()
     {
+        RefreshReading();
+        // Polling also refreshes sample age for daemons which otherwise push only
+        // changed values. The monotonic local timeout still works if no reply arrives.
+        if (HeartRateSwitch.IsOn) Client?.RequestState();
         if (_latestBpm is not ushort bpm) return;
         _live.Add((DateTime.Now, bpm));
         if (_live.Count > MaxGraphSamples) _live.RemoveAt(0);

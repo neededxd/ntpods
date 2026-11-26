@@ -4,6 +4,31 @@
 
 A native **C# / WinUI 3 (Windows App SDK)** front-end for NTPods.
 
+## IF820 connection option
+
+This copy keeps the complete NTPods app and talks to the integrated Rust daemon.
+In **Settings > Connection**, choose **Automatic**, **IF820 USB dongle**, or
+**Windows Bluetooth**. Automatic prefers the connected IF820. Changing the
+preference gracefully restarts the daemon and reconnects audio. The header and
+Settings page show the actual transport and its connection/error status.
+
+The IF820 route uses the dongle's native Windows USB audio endpoints; microphone
+status does not ask for the virtual microphone driver in that mode. The existing
+Windows Bluetooth route remains available. The separate IF820 companion is a
+separate entry point and is not removed by this app.
+
+Heart-rate monitoring uses authoritative daemon intent, sensor state and sample
+age. The UI clears disconnected or stale readings, including when the event pipe
+stalls. Existing graphs and daemon history remain available. A second app launch
+shows the existing window instead of restarting the daemon; `--show` explicitly
+opens the window, while `--tray` starts quietly.
+
+The user-mode IPC/freshness/instance contract checks run without opening USB ports:
+
+```powershell
+dotnet run --project tests\NTPods.Contracts.Tests.csproj -c Release
+```
+
 ## Screenshots
 
 | | |
@@ -59,9 +84,10 @@ All pipe I/O is fully asynchronous (`ConnectAsync` / `ReadLineAsync` /
 |-----------|---------|
 | Target framework | `net10.0-windows10.0.19041.0` (min `10.0.17763.0`) |
 | .NET SDK | **.NET 10** (LTS) |
-| `Microsoft.WindowsAppSDK` | **1.7.250606001** |
+| `Microsoft.WindowsAppSDK` | **1.7.260224002** |
 | `Microsoft.Windows.SDK.BuildTools` | **10.0.26100.4188** |
-| `H.NotifyIcon.WinUI` | **2.3.0** |
+| `H.NotifyIcon.WinUI` | **2.4.1** |
+| `Microsoft.Data.Sqlite` | **10.0.15** |
 | RuntimeIdentifier | `win-x64` |
 
 The project is **unpackaged** (`WindowsPackageType=None`) and **self-contained**

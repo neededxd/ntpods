@@ -28,6 +28,7 @@ public static class AppSettings
         // connect island can show the right artwork *immediately*, before this
         // session's metadata packet arrives.
         public string LastModel { get; set; } = "";
+        public string ConnectionTransport { get; set; } = "auto";
     }
 
     private static readonly object _gate = new();
@@ -118,6 +119,15 @@ public static class AppSettings
 
     /// The saved UI language override (BCP-47, e.g. "pt-PT"); "" = follow the system.
     public static string LanguageTag => Load().LanguageTag ?? "";
+
+    public static string ConnectionTransport => Ipc.ConnectionPreferences.Normalize(Load().ConnectionTransport);
+
+    public static void SetConnectionTransport(string transport)
+    {
+        var m = Load();
+        m.ConnectionTransport = Ipc.ConnectionPreferences.Normalize(transport);
+        Save(m);
+    }
 
     /// Persist the chosen UI language override (takes effect on restart).
     public static void SetLanguageTag(string tag)

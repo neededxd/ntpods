@@ -36,7 +36,10 @@ public sealed partial class MicCard : UserControl
             // Windows 10 2004 the mic driver doesn't install at all.
             MicAutoSwitch.IsEnabled = s.MicAvailable;
             MicManualToggle.IsEnabled = s.MicAvailable;
-            MicStatusText.Text = Localize.Get(
+            MicStatusText.Text = s.ConnectionTransport == "if820"
+                ? (s.MicAvailable ? (s.MicRecording ? "USB microphone: recording" : "USB microphone: ready")
+                    : "USB microphone unavailable. Reconnect the IF820 dongle.")
+                : Localize.Get(
                 s.MicAvailable ? (s.MicRecording ? "Mic_Recording" : "Mic_Idle")
                 : Environment.OSVersion.Version.Build < 19041 ? "Mic_NeedsNewerWindows" : "Mic_NotLoaded");
         }

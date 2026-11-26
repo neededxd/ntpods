@@ -13,6 +13,7 @@ mod aap;
 mod bt;
 mod devnode;
 mod driver;
+mod if820;
 mod eld;
 mod gatt;
 mod hearing;
@@ -25,7 +26,7 @@ mod rename;
 mod volume;
 
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -143,6 +144,7 @@ struct Ctx {
     replay: Arc<Mutex<std::collections::HashMap<u8, Vec<u8>>>>,
     driver_cell: Arc<Mutex<Option<driver::Driver>>>,
     mic_on: Arc<AtomicBool>,
+    mic_manual: Arc<AtomicBool>,
     auto_mode: Arc<AtomicBool>,
     /// AirPods Pro 3 heart-rate monitoring is on (opt-in — off by default). When
     /// set, `run_receiver` feeds each recv chunk into the RTBuddy HR decoder.
@@ -161,6 +163,7 @@ struct Ctx {
     /// True while an HR retry thread is live. A one-thread guard so rapid on/off
     /// never stacks two retry campaigns over the one driver.
     hr_retrying: Arc<AtomicBool>,
+    hr_commands: Arc<Mutex<()>>,
     /// The user accepted the "connect?" prompt — the session may start.
     connect_requested: Arc<AtomicBool>,
     /// Set by the "Repair connection" command: asks `run_receiver` to drop + reopen
@@ -198,10 +201,17 @@ struct Ctx {
     /// second, and that churn is exactly what leaves the devnode in Code 38.
     last_repair: Arc<Mutex<Option<Instant>>>,
     dev_name: Arc<Mutex<String>>,
-    mac: u64,
+    mac: Arc<AtomicU64>,
 }
 
 impl Ctx {
+    fn mac(&self) -> u64 { self.mac.load(Ordering::Relaxed) }
+    fn clear_link(&self) {
+        self.mic_on.store(false,Ordering::Relaxed);
+        let mut s=self.state.lock().unwrap();s.connected=false;s.link_stale=false;s.battery=Default::default();s.anc=0;s.multipoint.clear();s.heart_rate=None;s.heart_rate_age_ms=-1;
+        s.heart_rate_state=if self.hr_on.load(Ordering::Relaxed){"connecting"}else{"disabled"}.into();
+    }
+
     /// Queue one NDJSON event for every client (never blocks — each client's
     /// writer thread drains its own queue). Drops clients whose writer has gone.
     fn send_event(&self, ev: &Event) {
@@ -212,11 +222,20 @@ impl Ctx {
 
     /// Broadcast the current state (with the live mic/auto flags folded in).
     fn push_state(&self) {
+        let dongle = self.driver_cell.lock().unwrap().as_ref().and_then(|d|d.host_status());
         let snap = {
             let mut s = self.state.lock().unwrap();
             s.mic_recording = self.mic_on.load(Ordering::Relaxed);
-            s.mic_available = self.pipe.is_open();
+            s.mic_available = dongle.as_ref().map(|h| h.received.elapsed()<Duration::from_secs(5) && h.value["audio_bridge"]==true).unwrap_or_else(|| self.pipe.is_open());
+            if let Some(h)=&dongle {
+                s.connection_transport="if820".into();
+                s.transport_status=if h.received.elapsed()>=Duration::from_secs(5) {"IF820 companion is not responding"}
+                    else if h.value["control_drops"].as_u64().unwrap_or(0)>0 {"IF820 lost control packets; reconnecting"}
+                    else if s.connected && h.value["aacp"]==true { "IF820 connected · USB audio" } else { "IF820 connecting to AirPods" }.into();
+                s.mic_recording=s.connected && h.value["mic"]==true;
+            }
             s.auto_mode = self.auto_mode.load(Ordering::Relaxed);
+            s.heart_rate_enabled=self.hr_on.load(Ordering::Relaxed);
             s.dev_name = self.dev_name.lock().unwrap().clone();
             s.clone()
         };
@@ -596,6 +615,7 @@ fn host_tier(ctx: &Ctx) -> Tier {
 /// Ask the OS to connect/disconnect the audio, off-thread (the call blocks for
 /// seconds) and serialized, so a stale request can never undo a newer one.
 fn audio_request(mac: u64, connect: bool, why: &'static str) {
+    if driver::prefer_if820() { return; }
     let verb = if connect { "connect" } else { "disconnect" };
     thread::spawn(move || match bt::request_audio(mac, connect) {
         // Always log the Win32 codes, not just the bool. Every one of these has
@@ -648,6 +668,7 @@ const RECLAIM_BACKOFF_MS: [u64; 8] = [1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 
 /// the churn wedged the driver into Code 38, which we now both understand and
 /// recover from automatically.
 fn force_audio_rebuild(mac: u64) {
+    if driver::prefer_if820() { return; }
     let _ = bt::request_audio(mac, false);
     let (a, b) = bt::last_service_codes();
     log(&format!("reclaim: forced rebuild — disable codes AudioSink={a} Handsfree={b}"));
@@ -662,6 +683,7 @@ fn force_audio_rebuild(mac: u64) {
 /// `connect_requested` set while it works so the AAP session re-opens the moment
 /// the link is back, and clears it if the campaign gives up.
 fn spawn_reclaim(ctx: &Ctx, tier: Tier) {
+    if driver::prefer_if820() { return; }
     if ctx.reclaiming.swap(true, Ordering::SeqCst) {
         return; // a campaign is already running
     }
@@ -685,7 +707,7 @@ fn spawn_reclaim(ctx: &Ctx, tier: Tier) {
                 log("reclaim: host dropped to tier 3/background — standing down");
                 break;
             }
-            if bt::is_connected(ctx.mac) {
+            if bt::is_connected(ctx.mac()) {
                 // The link is back. The rebuild itself is done off the handshake
                 // (see `audio_rebuild_pending`), so that it happens on EVERY
                 // recovery — including the ones where nothing was playing at the
@@ -728,6 +750,11 @@ fn spawn_reclaim(ctx: &Ctx, tier: Tier) {
 
 /// Enable/disable the hi-res mic stream (manual path).
 fn set_mic(ctx: &Ctx, on: bool) {
+    let dongle=ctx.driver_cell.lock().unwrap().clone().filter(|d|d.is_if820());
+    if let Some(d)=dongle {
+        if let Err(e)=d.mic_mode(ctx.auto_mode.load(Ordering::Relaxed),on) { ctx.overlay(&format!("Microphone command failed: {e}")); }
+        ctx.push_state(); return;
+    }
     let was = ctx.mic_on.swap(on, Ordering::Relaxed);
     if on && !was {
         if let Some(drv) = ctx.driver_cell.lock().unwrap().clone() {
@@ -809,6 +836,8 @@ enum HrOutcome {
 /// STOP frame, clear the reading, and let the retry thread notice `hr_on` and
 /// exit. The decoder itself is driven in `run_receiver` off `hr_on`.
 fn set_heart_rate(ctx: &Ctx, on: bool) {
+    let _gate=ctx.hr_commands.lock().unwrap();
+    { let mut s=ctx.state.lock().unwrap(); s.heart_rate_enabled=on; s.heart_rate_state=if on {"warming_up"} else {"disabled"}.into(); s.heart_rate_age_ms=-1; if !on {s.heart_rate=None;} }
     let was = ctx.hr_on.swap(on, Ordering::Relaxed);
     let has_driver = ctx.driver_cell.lock().unwrap().is_some();
     log(&format!(
@@ -824,6 +853,7 @@ fn set_heart_rate(ctx: &Ctx, on: bool) {
             let s = next_hr_seq() as u8;
             let _ = drv.send(&aap::hr_stream(s, aap::STREAM_HEART_RATE, 0));
             let _ = drv.send(&aap::hr_stream(s.wrapping_add(1), aap::STREAM_HEART_RATE_LEGACY, 0));
+            let _ = drv.send(&aap::feature_command(0x30,false));
         }
         ctx.state.lock().unwrap().heart_rate = None;
         ctx.hr_db.end_session();
@@ -895,7 +925,8 @@ fn hr_retry_campaign(ctx: &Ctx) -> HrOutcome {
             if !ctx.hr_on.load(Ordering::Relaxed) {
                 return HrOutcome::Stopped;
             }
-            let _ = drv.send(pkt);
+            if drv.is_if820() && drv.status().is_err() {return HrOutcome::GiveUp;}
+            if !hr_send(ctx,&drv,pkt) {return if ctx.hr_on.load(Ordering::Relaxed){HrOutcome::GiveUp}else{HrOutcome::Stopped};}
             thread::sleep(Duration::from_millis(delay));
         }
         // Enable + start, faithfully reproducing the working Android sequence
@@ -903,25 +934,26 @@ fn hr_retry_campaign(ctx: &Ctx) -> HrOutcome {
         // then start the 1 Hz heart-rate stream (service 19). The earlier
         // `request_all_descriptors` guess is dropped (Android doesn't send it and it
         // never helped); the 0x10 DEVMOTION6 stream is unrelated to HR and dropped.
-        let _ = drv.send(&aap::HR_ENABLE);
+        if !hr_send(ctx,&drv,&aap::HR_ENABLE) {return if ctx.hr_on.load(Ordering::Relaxed){HrOutcome::GiveUp}else{HrOutcome::Stopped};}
         thread::sleep(Duration::from_millis(HR_START_COMMAND_DELAY_MS));
         // The HR "set interval" service differs by firmware (8*: 19; 9*: 84) and
         // thibaup saw it vary — so set the 1 Hz interval on BOTH 84 and 19; the buds
         // ignore the wrong one, and the decoder catches the reports on 19/20/84.
         let s = next_hr_seq() as u8;
-        let _ = drv.send(&aap::hr_stream(s, aap::STREAM_HEART_RATE, aap::PERIOD_HEART_RATE_US)); // 84
+        if !hr_send(ctx,&drv,&aap::hr_stream(s, aap::STREAM_HEART_RATE, aap::PERIOD_HEART_RATE_US)) {return if ctx.hr_on.load(Ordering::Relaxed){HrOutcome::GiveUp}else{HrOutcome::Stopped};}
         thread::sleep(Duration::from_millis(120));
-        let _ = drv.send(&aap::hr_stream(
+        if !hr_send(ctx,&drv,&aap::hr_stream(
             s.wrapping_add(1),
             aap::STREAM_HEART_RATE_LEGACY,
             aap::PERIOD_HEART_RATE_US,
-        )); // 19
+        )) {return if ctx.hr_on.load(Ordering::Relaxed){HrOutcome::GiveUp}else{HrOutcome::Stopped};}
 
         // Wait up to FIRST_SAMPLE_TIMEOUT for a REAL decoded reading. ACKs / a
         // live-but-empty stream are ignored on purpose — they are exactly the state
         // we are trying to get past.
         let wait_until = Instant::now() + Duration::from_millis(HR_FIRST_SAMPLE_TIMEOUT_MS);
         while Instant::now() < wait_until {
+            if drv.is_if820() && drv.status().is_err() {return HrOutcome::GiveUp;}
             if !ctx.hr_on.load(Ordering::Relaxed) {
                 return HrOutcome::Stopped;
             }
@@ -945,6 +977,8 @@ fn hr_retry_campaign(ctx: &Ctx) -> HrOutcome {
             log("HR: no reading after the enable retries (ACKs only) — giving up; \
                  toggle HR off/on to retry");
             ctx.overlay("Heart rate unavailable");
+            {let mut s=ctx.state.lock().unwrap();s.heart_rate=None;s.heart_rate_state="unavailable".into();s.heart_rate_age_ms=-1;}
+            ctx.push_state();
             return HrOutcome::GiveUp;
         }
         let backoff = HR_RETRY_BACKOFF_MS[(attempt as usize - 1).min(HR_RETRY_BACKOFF_MS.len() - 1)];
@@ -956,25 +990,39 @@ fn hr_retry_campaign(ctx: &Ctx) -> HrOutcome {
     HrOutcome::Stopped
 }
 
+fn send_control(ctx: &Ctx, data: &[u8]) -> bool {
+    let driver=ctx.driver_cell.lock().unwrap().clone();
+    let result=driver.ok_or_else(||std::io::Error::new(std::io::ErrorKind::NotConnected,"AirPods controls are not connected")).and_then(|d|d.send(data));
+    if let Err(e)=result {log(&format!("control command failed: {e}"));ctx.overlay(&format!("Control command failed: {e}"));false} else {true}
+}
+fn hr_send(ctx:&Ctx,driver:&driver::Driver,data:&[u8])->bool {
+    let _gate=ctx.hr_commands.lock().unwrap();
+    ctx.hr_on.load(Ordering::Relaxed) && driver.send(data).is_ok()
+}
 fn apply_command(ctx: &Ctx, cmd: Command) {
     log(&format!("cmd received: {cmd:?}"));
     match cmd {
         Command::Hello { .. } | Command::GetState => ctx.push_state(),
         Command::SetAnc { mode } => {
             if (1..=4).contains(&mode) {
+                if !send_control(ctx,&aap::anc_command(mode)) {return;}
                 // Remember the target so run_receiver can ignore transitional
                 // echoes (the buds briefly report Off when switching quickly), and
                 // reflect the click immediately so the UI feels instant.
                 *ctx.anc_cmd.lock().unwrap() = Some((mode, Instant::now()));
                 ctx.state.lock().unwrap().anc = mode;
                 ctx.push_state();
-                if let Some(drv) = ctx.driver_cell.lock().unwrap().clone() {
-                    let _ = drv.send(&aap::anc_command(mode));
-                }
             }
         }
         Command::SetMicMode { auto, manual } => {
+            let manual=!auto && manual;
             ctx.auto_mode.store(auto, Ordering::Relaxed);
+            ctx.mic_manual.store(manual, Ordering::Relaxed);
+            let dongle=ctx.driver_cell.lock().unwrap().clone().filter(|d|d.is_if820());
+            if let Some(d)=dongle {
+                if let Err(e)=d.mic_mode(auto,manual) { ctx.overlay(&format!("Microphone command failed: {e}")); }
+                ctx.push_state(); return;
+            }
             if !auto {
                 set_mic(ctx, manual);
             } else {
@@ -982,9 +1030,7 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
             }
         }
         Command::SetFeature { feature, on } => {
-            if let Some(drv) = ctx.driver_cell.lock().unwrap().clone() {
-                let _ = drv.send(&aap::feature_command(feature, on));
-            }
+            if !send_control(ctx,&aap::feature_command(feature,on)) {return;}
             // Turning CA off mid-duck: no end event will arrive, so restore the
             // pre-duck volume now instead of leaving it stuck low.
             if feature == ipc::feature::CONVERSATIONAL_AWARENESS && !on {
@@ -1004,9 +1050,7 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
             ctx.push_state();
         }
         Command::SetControl { id, value } => {
-            if let Some(drv) = ctx.driver_cell.lock().unwrap().clone() {
-                let _ = drv.send(&aap::control_command(id, value));
-            }
+            send_control(ctx,&aap::control_command(id,value));
         }
         Command::StepVolume { delta } => {
             volume::step(delta);
@@ -1048,7 +1092,7 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
                             log(&s);
                             ctx2.overlay(if on { "Hearing aid on" } else { "Hearing aid off" });
                         }
-                        Err(e) => log(&format!("hearing aid FAILED: {e}")),
+                        Err(e) => {log(&format!("hearing aid FAILED: {e}"));ctx2.overlay(&format!("Hearing assistance failed: {e}"));},
                     }
                 });
             }
@@ -1058,15 +1102,20 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
             // to (re)connect the audio in case the device was BT-disconnected.
             ctx.connect_requested.store(true, Ordering::Relaxed);
             ctx.user_disconnected.store(false, Ordering::Relaxed);
-            audio_request(ctx.mac, true, "user");
+            if let Some(d)=ctx.driver_cell.lock().unwrap().clone().filter(|d|d.is_if820()) { let _=d.reconnect(); }
+            audio_request(ctx.mac(), true, "user");
         }
         Command::RebuildAudio => {
+            if let Some(d)=ctx.driver_cell.lock().unwrap().clone().filter(|d|d.is_if820()) {
+                ctx.overlay("Reconnecting IF820 audio");
+                let _=d.disconnect(); let _=d.reconnect(); return;
+            }
             // Deliberately does NOT touch the AAP session: in the failure this
             // exists for, the session is perfectly healthy and rebuilding it is
             // both useless and disruptive. Only the audio services are toggled.
             log("cmd: rebuild audio route (user)");
             ctx.overlay("Rebuilding the audio route…");
-            let mac = ctx.mac;
+            let mac = ctx.mac();
             thread::spawn(move || force_audio_rebuild(mac));
         }
         Command::RepairConnection => {
@@ -1091,7 +1140,7 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
             ctx.connect_requested.store(true, Ordering::Relaxed);
             ctx.user_disconnected.store(false, Ordering::Relaxed);
             ctx.wants_reconnect.store(true, Ordering::Relaxed);
-            audio_request(ctx.mac, true, "repair");
+            audio_request(ctx.mac(), true, "repair");
         }
         Command::Disconnect => {
             // Real disconnect: drop the control session AND ask the OS to
@@ -1099,18 +1148,18 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
             // auto-reconnect on our own (a prompt is required).
             ctx.connect_requested.store(false, Ordering::Relaxed);
             ctx.user_disconnected.store(true, Ordering::Relaxed);
+            ctx.clear_link();ctx.push_state();
+            if let Some(d)=ctx.driver_cell.lock().unwrap().clone().filter(|d|d.is_if820()) { let _=d.disconnect(); d.close_if820(); }
             ctx.hr_db.end_session();
             ctx.state.lock().unwrap().connected = false;
             *ctx.driver_cell.lock().unwrap() = None;
             ctx.push_state();
             ctx.overlay("Disconnected");
-            audio_request(ctx.mac, false, "user");
+            audio_request(ctx.mac(), false, "user");
         }
         Command::SetName { name } => {
             if !name.is_empty() && name.len() <= 64 {
-                if let Some(drv) = ctx.driver_cell.lock().unwrap().clone() {
-                    let _ = drv.send(&aap::build_rename(&name));
-                }
+                if !send_control(ctx,&aap::build_rename(&name)) {return;}
                 // Update our name optimistically so the UI keeps the new name
                 // (the AirPods apply it; the OS's cached BT name may need re-pair).
                 *ctx.dev_name.lock().unwrap() = name.clone();
@@ -1119,6 +1168,9 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
             }
         }
         Command::Shutdown => {
+            ctx.hr_on.store(false,Ordering::Relaxed);
+            ctx.connect_requested.store(false,Ordering::Relaxed);
+            ctx.user_disconnected.store(true,Ordering::Relaxed);
             // Release the exclusive AAP driver handle BEFORE exiting so the kernel
             // devnode doesn't stick in Code 38 (CM_PROB_DRIVER_FAILED_PRIOR_UNLOAD)
             // for the next daemon. `exit(0)` skips destructors, so close it
@@ -1128,6 +1180,9 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
                 log("shutdown: releasing AAP driver handle");
                 drv.close_now();
             }
+            // Drop the last owned child before process::exit skips destructors.
+            *ctx.driver_cell.lock().unwrap()=None;
+            if !ctx.hr_db.end_session_and_flush() {log("hrdb: shutdown flush failed or exceeded two seconds");}
             std::process::exit(0);
         }
     }
@@ -1187,7 +1242,7 @@ impl MicStats {
 /// The AAP session: keep the link up, decode the mic, track battery/ANC/ear
 /// detection, and broadcast state + overlay events. (Ported from the tray.)
 fn run_receiver(ctx: Ctx) {
-    let mac = ctx.mac;
+    let mut mac = ctx.mac();
     log("run_receiver: entered");
     let mut buf = [0u8; 8192];
     let mut decoder: Option<eld::Decoder> = None;
@@ -1207,7 +1262,7 @@ fn run_receiver(ctx: Ctx) {
     // Hosts the AirPods report themselves connected to (AAP 0x2E), and our own
     // radio address so we can tell ourselves apart from the phone.
     let mut last_devices: Vec<(u64, [u8; 2])> = Vec::new();
-    let local_radios = bt::local_radio_addresses();
+    let mut local_radios = bt::local_radio_addresses();
     log(&format!(
         "bt: local radio(s): {}",
         local_radios.iter().map(|a| format!("{a:012x}")).collect::<Vec<_>>().join(", ")
@@ -1236,6 +1291,25 @@ fn run_receiver(ctx: Ctx) {
         }
     };
     loop {
+        let wants_dongle=driver::prefer_if820();
+        if let Err(e)=if820::own_backend(true) {log(&format!("IF820 ownership: {e}"));thread::sleep(Duration::from_secs(1));continue;}
+        if wants_dongle {
+            if !ctx.user_disconnected.load(Ordering::Relaxed) { ctx.connect_requested.store(true,Ordering::Relaxed); }
+            let mut s=ctx.state.lock().unwrap();
+            s.connection_transport="if820".into();
+            if !s.connected { s.transport_status=if if820::available() {"Connecting through IF820"} else {"Waiting for the IF820 dongle"}.into(); }
+        } else {
+            // A dongle peer need not be paired to Windows; refresh Windows identity
+            // when hot-unplugging changes the automatic backend.
+            if ctx.state.lock().unwrap().connection_transport=="if820" || mac==0 {
+                if let Some((peer,name))=bt::find_airpods() { mac=peer;ctx.mac.store(peer,Ordering::Relaxed);*ctx.dev_name.lock().unwrap()=name; }
+                else { mac=0;ctx.mac.store(0,Ordering::Relaxed); }
+            }
+            let mut s=ctx.state.lock().unwrap();s.connection_transport="windows".into();
+            if !s.connected {s.transport_status=if mac==0 {"Waiting for an IF820 dongle or Windows-paired AirPods"} else {"Windows Bluetooth"}.into();}
+        }
+        ctx.push_state();
+        if !wants_dongle && mac==0 {thread::sleep(Duration::from_secs(1));continue;}
         // Gate: stay idle until the user accepts the "connect?" prompt — OR until
         // Windows has the AirPods connected again on its own.
         //
@@ -1258,7 +1332,7 @@ fn run_receiver(ctx: Ctx) {
                 && resume_poll.elapsed() >= Duration::from_secs(5)
             {
                 resume_poll = Instant::now();
-                if bt::is_connected(mac) {
+                if !wants_dongle && bt::is_connected(mac) {
                     log("run_receiver: Windows has the AirPods again — resuming the session");
                     ctx.connect_requested.store(true, Ordering::Relaxed);
                     continue;
@@ -1273,9 +1347,10 @@ fn run_receiver(ctx: Ctx) {
                 open_fails = 0;
                 d
             }
-            Err(_) => {
-                log("run_receiver: driver open FAILED");
+            Err(e) => {
+                log(&format!("run_receiver: transport open failed: {e}"));
                 ctx.state.lock().unwrap().connected = false;
+                ctx.state.lock().unwrap().transport_status=e.to_string();
                 *ctx.driver_cell.lock().unwrap() = None;
                 ctx.push_state();
                 // Tell the two failures apart. If Windows has NO classic link to
@@ -1287,31 +1362,48 @@ fn run_receiver(ctx: Ctx) {
                 // Ask the elevated task to restart it; it re-checks the devnode and
                 // no-ops if it turns out healthy. Rate-limited to once every 2 min.
                 open_fails += 1;
-                if open_fails >= 4 && bt::is_connected(mac) && devnode::request_recovery() {
+                if !wants_dongle && open_fails >= 4 && bt::is_connected(mac) && devnode::request_recovery() {
                     log("run_receiver: driver wedged while the OS still has the AirPods — requested an elevated devnode restart");
                     ctx.overlay("Recovering the AirPods driver…");
                 }
-                give_up(&ctx, &mut reach_fails);
+                if !wants_dongle { give_up(&ctx, &mut reach_fails); }
                 thread::sleep(Duration::from_millis(1500));
                 continue;
             }
         };
         *ctx.driver_cell.lock().unwrap() = Some(driver.clone());
+        {
+            let mut s=ctx.state.lock().unwrap();
+            s.battery=Default::default();s.anc=0;s.multipoint.clear();s.heart_rate=None;s.heart_rate_age_ms=-1;
+            s.connection_transport=if driver.is_if820(){"if820"}else{"windows"}.into();
+        }
         let connected = driver.connect(mac, aap::PSM_AACP).unwrap_or(false);
         log(&format!("run_receiver: connect({mac:#x}) = {connected}"));
         if !connected {
+            driver.close_if820();
             ctx.state.lock().unwrap().connected = false;
+            ctx.state.lock().unwrap().transport_status="Waiting for AirPods connection".into();
+            *ctx.driver_cell.lock().unwrap()=None;
             ctx.push_state();
-            give_up(&ctx, &mut reach_fails);
+            if !driver.is_if820() { give_up(&ctx, &mut reach_fails); }
             thread::sleep(Duration::from_millis(1500));
             continue;
         }
         reach_fails = 0; // reached them — reset the give-up counter
-        let _ = driver.send(&aap::HANDSHAKE);
-        thread::sleep(Duration::from_millis(300));
-        let _ = driver.send(&aap::SET_FEATURES);
-        thread::sleep(Duration::from_millis(300));
-        let _ = driver.send(&aap::REQUEST_NOTIFS);
+        if !driver.is_if820() {
+            let _ = driver.send(&aap::HANDSHAKE);
+            thread::sleep(Duration::from_millis(300));
+            let _ = driver.send(&aap::SET_FEATURES);
+            thread::sleep(Duration::from_millis(300));
+            let _ = driver.send(&aap::REQUEST_NOTIFS);
+        } else {
+            let _ = driver.mic_mode(ctx.auto_mode.load(Ordering::Relaxed), ctx.mic_manual.load(Ordering::Relaxed));
+            if let Some(h)=driver.host_status() {
+                if let Some(peer)=if820::address(&h.value,"peer_address") { mac=peer; ctx.mac.store(peer,Ordering::Relaxed); }
+                if let Some(local)=if820::address(&h.value,"local_address") { if !local_radios.contains(&local) { local_radios.push(local); } }
+                if let Some(name)=h.value["device_name"].as_str().filter(|s| !s.is_empty()) { *ctx.dev_name.lock().unwrap()=name.to_owned(); }
+            }
+        }
         {
             let mut st = ctx.state.lock().unwrap();
             st.connected = true;
@@ -1350,6 +1442,8 @@ fn run_receiver(ctx: Ctx) {
         // Re-arm the HR stream if the user had it on before the (re)connect —
         // through the same retry path (the stream rarely starts first try).
         if ctx.hr_on.load(Ordering::Relaxed) {
+            let until=Instant::now()+Duration::from_secs(2);
+            while ctx.hr_retrying.load(Ordering::Relaxed) && Instant::now()<until {thread::sleep(Duration::from_millis(50));}
             spawn_hr_retry(&ctx);
         }
         // Re-arm the hi-res mic uplink if it was engaged before the drop. The AirPods
@@ -1360,7 +1454,7 @@ fn run_receiver(ctx: Ctx) {
         // so the first packet after the resume lays a fresh silence cushion.
         decoder = None;
         mic_announced = false; // re-announce "operational" once audio resumes
-        if ctx.mic_on.load(Ordering::Relaxed) {
+        if !driver.is_if820() && ctx.mic_on.load(Ordering::Relaxed) {
             let _ = driver.send(&aap::START_AUDIO);
             log("run_receiver: re-armed hi-res mic uplink (mic was on before reconnect)");
         }
@@ -1419,6 +1513,7 @@ fn run_receiver(ctx: Ctx) {
         // ears) and on a real disconnect (cased / on the phone) — status alone
         // can't tell them apart, so data flow is the tie-breaker.
         let mut last_data = Instant::now();
+        let mut last_hr_sample: Option<Instant>=None;
         // Rate-limit the in-place mic-uplink re-arm (see the stall handler below).
         let mut last_mic_rearm = Instant::now();
         // ATT (PSM 0x001F) hearing-aid server diagnostics, polled from the driver
@@ -1426,6 +1521,19 @@ fn run_receiver(ctx: Ctx) {
         let mut att_poll = Instant::now();
         let mut last_att: (i32, u32, u32, i32, u32) = (0, 0, 0, 0, 0);
         loop {
+            if driver.should_switch() {
+                driver.close_if820();
+                ctx.hr_db.end_session();
+                { let mut s=ctx.state.lock().unwrap();s.connected=false;s.heart_rate=None;s.heart_rate_age_ms=-1;s.battery=Default::default();s.anc=0; }
+                *ctx.driver_cell.lock().unwrap()=None;
+                ctx.push_state();break;
+            }
+            if let Some(h)=driver.host_status() {
+                ctx.mic_on.store(h.value["mic"]==true,Ordering::Relaxed);
+                if h.value["control_drops"].as_u64().unwrap_or(0)>0 {
+                    ctx.state.lock().unwrap().transport_status="IF820 control queue lost packets; repair the connection".into();
+                }
+            }
             if att_poll.elapsed() >= Duration::from_millis(1500) {
                 att_poll = Instant::now();
                 if let Ok(d) = driver.att_diag() {
@@ -1442,6 +1550,8 @@ fn run_receiver(ctx: Ctx) {
             }
             // The user pressed Disconnect (connect_requested cleared) — release.
             if !ctx.connect_requested.load(Ordering::Relaxed) {
+                ctx.clear_link();ctx.push_state();
+                driver.close_if820();
                 log("run_receiver: disconnect requested — releasing");
                 *ctx.driver_cell.lock().unwrap() = None;
                 break;
@@ -1450,6 +1560,8 @@ fn run_receiver(ctx: Ctx) {
             // fresh AAP session + ATT channel. connect_requested stays set, so the
             // outer loop reconnects instead of releasing.
             if ctx.wants_reconnect.swap(false, Ordering::Relaxed) {
+                ctx.clear_link();ctx.push_state();
+                driver.close_if820();
                 log("run_receiver: repair requested — reopening AACP channel");
                 *ctx.driver_cell.lock().unwrap() = None;
                 break;
@@ -1503,13 +1615,15 @@ fn run_receiver(ctx: Ctx) {
                             ctx.hr_got_sample.store(true, Ordering::Relaxed);
                         }
                         for sample in &samples {
-                            ctx.hr_db.sample(ctx.mac, *sample);
+                            ctx.hr_db.sample(ctx.mac(), *sample);
                         }
                         if let Some(bpm) = samples.into_iter().last().map(|s| s.bpm) {
+                            last_hr_sample=Some(Instant::now());
                             let changed = {
                                 let mut s = ctx.state.lock().unwrap();
                                 let c = s.heart_rate != Some(bpm);
                                 s.heart_rate = Some(bpm);
+                                s.heart_rate_state="streaming".into();s.heart_rate_age_ms=0;
                                 c
                             };
                             if changed {
@@ -1531,7 +1645,7 @@ fn run_receiver(ctx: Ctx) {
                         ctx.push_state();
                     }
                     // Hi-res mic: decode the 0x58 uplink AUs → feed the virtual mic.
-                    if ctx.mic_on.load(Ordering::Relaxed) {
+                    if !driver.is_if820() && ctx.mic_on.load(Ordering::Relaxed) {
                         if aap::is_audio_packet(data) {
                             last_audio = Instant::now(); // watchdog: stream alive
                             if decoder.is_none() {
@@ -1730,6 +1844,7 @@ fn run_receiver(ctx: Ctx) {
                         }
                     }
                     if let Some((model, firmware, serial)) = aap::parse_metadata(data) {
+                        if let Some(name)=aap::parse_device_name(data) { *ctx.dev_name.lock().unwrap()=name; }
                         // Device identity (0x1D): store model/firmware/serial once.
                         let changed = {
                             let mut s = ctx.state.lock().unwrap();
@@ -1792,6 +1907,12 @@ fn run_receiver(ctx: Ctx) {
                 // Tight while streaming (no ring underrun), throttle hard on idle.
                 let nap = if ctx.mic_on.load(Ordering::Relaxed) { 4 } else { 150 };
                 thread::sleep(Duration::from_millis(nap));
+            }
+            if !ctx.hr_on.load(Ordering::Relaxed) {last_hr_sample=None;}
+            if let Some(t)=last_hr_sample {
+                let mut s=ctx.state.lock().unwrap();
+                s.heart_rate_age_ms=t.elapsed().as_millis().min(i64::MAX as u128) as i64;
+                if t.elapsed()>=Duration::from_secs(5) {s.heart_rate=None;s.heart_rate_state=if ctx.hr_on.load(Ordering::Relaxed){"warming_up"}else{"disabled"}.into();}
             }
             // Hi-res mic stall handling. Linux PR #655 re-armed the uplink (STOP→START)
             // on a stall, but on a weak RF link that churn tips the L2CAP link into a
@@ -1870,6 +1991,17 @@ fn run_receiver(ctx: Ctx) {
             if last_status.elapsed() >= Duration::from_secs(1) {
                 last_status = Instant::now();
                 let st = driver.status();
+                if driver.is_if820() {
+                    if !matches!(st,Ok(2)) { status_fails+=1; } else {status_fails=0;}
+                    if status_fails>=3 {
+                        driver.close_if820();
+                        ctx.hr_db.end_session();
+                        {let mut s=ctx.state.lock().unwrap();s.connected=false;s.heart_rate=None;s.heart_rate_age_ms=-1;s.battery=Default::default();s.anc=0;}
+                        *ctx.driver_cell.lock().unwrap()=None;
+                        ctx.push_state();break;
+                    }
+                    ctx.push_state();continue;
+                }
                 if !matches!(st, Ok(2)) && status_diag.elapsed() >= Duration::from_secs(2) {
                     let both_out = !prev_ear[0] && !prev_ear[1];
                     log(&format!(
@@ -2026,6 +2158,13 @@ fn poll_mic(ctx: Ctx) {
     let mut on = false;
     loop {
         thread::sleep(Duration::from_millis(500));
+        let host=ctx.driver_cell.lock().unwrap().as_ref().and_then(|d|d.host_status());
+        if let Some(h)=host {
+            let active=h.value["mic"]==true && h.received.elapsed()<Duration::from_secs(5);
+            if ctx.mic_on.swap(active,Ordering::Relaxed)!=active {ctx.push_state();}
+            continue;
+        }
+        if driver::prefer_if820() {ctx.mic_on.store(false,Ordering::Relaxed);continue;}
         // Self-healing: `status()` reopens the pipe if it wasn't ready at boot or the
         // handle broke, so mic auto-detection never dies silently.
         let cur = ctx.pipe.status();
@@ -2061,6 +2200,12 @@ fn poll_mic(ctx: Ctx) {
 }
 
 fn main() {
+    let mut args=std::env::args().skip(1);
+    let mut transport="auto".to_string();
+    while let Some(arg)=args.next() {
+        if arg=="--transport" { transport=args.next().unwrap_or_default(); } else { log("Unknown daemon argument"); return; }
+    }
+    if let Err(e)=driver::configure(&transport) { log(&e.to_string()); return; }
     // Single instance: never run two daemons over the one exclusive driver.
     unsafe {
         let name = wide("Local\\NTPodsDaemonSingleton");
@@ -2075,6 +2220,7 @@ fn main() {
     if let Ok(la) = std::env::var("LOCALAPPDATA") {
         let _ = std::fs::create_dir_all(format!("{la}\\NTPods"));
     }
+    if let Err(e)=if820::own_backend(true) {log(&format!("IF820 ownership: {e}"));return;}
     log("=== ntpodsd start ===");
     let (mac, dev_name) = match bt::find_airpods() {
         Some((m, n)) => (m, n),
@@ -2090,6 +2236,7 @@ fn main() {
             dev_name: dev_name.clone(),
             auto_mode: true,
             mic_available: pipe.is_open(),
+            heart_rate_age_ms: -1, heart_rate_state: "disabled".into(),
             ..Default::default()
         })),
         clients: Arc::new(Mutex::new(Vec::new())),
@@ -2098,11 +2245,13 @@ fn main() {
         driver_cell: Arc::new(Mutex::new(None)),
         hr_db: hrdb::HrDb::open(log),
         mic_on: Arc::new(AtomicBool::new(false)),
+        mic_manual: Arc::new(AtomicBool::new(false)),
         auto_mode: Arc::new(AtomicBool::new(true)),
         hr_on: Arc::new(AtomicBool::new(false)),
         hr_got_sample: Arc::new(AtomicBool::new(false)),
         hr_stream_live: Arc::new(AtomicBool::new(false)),
         hr_retrying: Arc::new(AtomicBool::new(false)),
+        hr_commands: Arc::new(Mutex::new(())),
         connect_requested: Arc::new(AtomicBool::new(false)),
         wants_reconnect: Arc::new(AtomicBool::new(false)),
         pipe,
@@ -2115,11 +2264,11 @@ fn main() {
         last_reclaim: Arc::new(Mutex::new(None)),
         last_repair: Arc::new(Mutex::new(None)),
         dev_name: Arc::new(Mutex::new(dev_name.clone())),
-        mac,
+        mac: Arc::new(AtomicU64::new(mac)),
     };
 
     // Name the virtual mic after the connected device (elevated task, no UAC).
-    if mac != 0 {
+    if mac != 0 && !driver::prefer_if820() {
         rename::apply(&dev_name);
     }
 
@@ -2177,17 +2326,17 @@ fn main() {
                     // connect_requested; also nudge the OS audio up in case the
                     // classic link is down.
                     c.connect_requested.store(true, Ordering::Relaxed);
-                    audio_request(c.mac, true, "auto");
+                    audio_request(c.mac(), true, "auto");
                     log("ble: AirPods nearby → auto-connecting");
                 },
                 // Only scan while idle (disconnected) — no BLE radio during audio.
-                move || !c_scan.state.lock().unwrap().connected,
+                move || !driver::prefer_if820() && !c_scan.state.lock().unwrap().connected,
             );
         });
     }
 
-    // AAP session + auto-activate poll (only if we have a paired device).
-    if mac != 0 {
+    // Always run: the IF820 can arrive after startup without Windows pairing.
+    {
         {
             let c = ctx.clone();
             thread::spawn(move || run_receiver(c));

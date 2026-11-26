@@ -64,6 +64,9 @@
                                      Visibility="Collapsed"
                                      Click="Connect_Click" />
                 </StackPanel>
+                <TextBlock x:Name="TransportText" TextWrapping="Wrap"
+                           Style="{ThemeResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
 
             <!-- Right-side actions: Disconnect while connected, Repair while not -->

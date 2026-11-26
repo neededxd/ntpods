@@ -1,5 +1,10 @@
 # NTPods on Windows
 
+> **IF820 branch:** an additional user-mode backend is available for the Ezurio
+> Vela IF820 USB dongle. Use the [IF820 build/install guide](docs/if820/README.md)
+> to run with Secure Boot enabled and Windows' built-in USB drivers. The kernel
+> driver and MSI instructions below describe the original Windows Bluetooth path.
+
 Open-source AirPods control for Windows: battery, noise control, ear detection,
 conversational awareness, volume/mute, hearing aid, device rename, the AirPods'
 **hi-res microphone as a real Windows input** so any app can use it, and

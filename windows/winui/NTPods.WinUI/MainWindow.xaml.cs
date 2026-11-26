@@ -98,6 +98,7 @@ public sealed partial class MainWindow : Window
     public void ShowFromTray()
     {
         AppWindow.Show();
+        if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Restore();
         Activate();
     }
 

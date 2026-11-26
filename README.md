@@ -6,6 +6,21 @@ Control your AirPods from a Windows PC: battery, noise control, ear detection,
 conversational awareness, the hi-res microphone as a normal input, heart rate on
 AirPods Pro 3, and a few more things. It's free and open source, drivers included.
 
+## IF820 user-mode branch
+
+This branch adds an **Ezurio Vela IF820 USB-A dongle (450-00185)** transport to the
+main Windows app, alongside the existing Windows Bluetooth backend. With the
+dongle's USB bridge firmware, audio and controls use Windows' built-in USB
+drivers: **Secure Boot can stay enabled**. The original Bluetooth backend and
+MSI below retain their original driver requirements.
+
+Start with the [IF820 app build and installation guide](windows/docs/if820/README.md).
+The [standalone IF820 companion](windows/if820/README.md) and the earlier
+[Pico 2 W project](windows/pico2w/README.md) are also retained as source.
+See [validation and limitations](windows/docs/if820/VALIDATION.md) and
+[head-gesture/latency feasibility](windows/docs/if820/FUTURE-FEATURES.md).
+Head gestures and a selectable low-latency mode remain unimplemented.
+
 > [!NOTE]
 > NTPods started as the Windows port of [LibrePods](https://github.com/kavishdevar/librepods),
 > in my fork [arctumn/librepods](https://github.com/arctumn/librepods). The LibrePods
@@ -40,7 +55,7 @@ here is wrong, open an issue and I'll fix it.
 | Head gestures | no | Android | no |
 | Other earbuds | no | Nothing (Linux) | yes |
 | Low-latency mode | no | no | yes |
-| Needs Test Mode on Windows | yes | n/a | yes, for its driver (ANC and most AirPods features) |
+| Needs Test Mode on Windows | no with IF820; yes with the original Bluetooth driver | n/a | yes, for its driver (ANC and most AirPods features) |
 
 Like NTPods, MagicPods needs a driver for noise control and most AirPods features,
 and that driver needs Test Mode (a community-signed build only works on Windows
@@ -49,6 +64,10 @@ non-Apple earbuds or want a low-latency mode. LibrePods is what you want on Andr
 and Linux.
 
 ## Installing on Windows
+
+For this branch's **IF820 user-mode build**, follow the
+[source build and per-user installer instructions](windows/docs/if820/README.md#replace-the-installed-app).
+The upstream MSI described below does not include this branch's dongle support.
 
 Download `NTPods.msi` from the [nightly release](https://github.com/arctumn/ntpods/releases/tag/nightly) and run it.
 The drivers are only test-signed, so Windows has to be in Test Mode with Secure
@@ -76,5 +95,8 @@ how to undo it.
 
 ## License
 
-GPL-3.0, same as LibrePods. AirPods is a trademark of Apple Inc. This project isn't
-affiliated with Apple.
+NTPods is GPL-3.0, same as LibrePods. Components brought in by the dongle builds
+retain their own licenses, including FDK-AAC, LDAC and BTstack; the NTPods license
+does not replace those terms. See the [IF820 notices](windows/if820/THIRD-PARTY-NOTICES.md)
+and [Pico notices](windows/pico2w/THIRD-PARTY-NOTICES.md) before distributing a build.
+AirPods is a trademark of Apple Inc. This project isn't affiliated with Apple.

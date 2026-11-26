@@ -151,7 +151,7 @@ impl MicPipeCell {
     /// Try to open once up front; a failure here is fine — it reopens on first use.
     pub fn new() -> MicPipeCell {
         MicPipeCell {
-            inner: Mutex::new(MicPipe::open()),
+            inner: Mutex::new(if crate::driver::prefer_if820() { None } else { MicPipe::open() }),
         }
     }
 
@@ -162,6 +162,7 @@ impl MicPipeCell {
     /// Whether a pipe is currently open (reopening if it was closed).
     pub fn is_open(&self) -> bool {
         let mut g = self.lock();
+        if crate::driver::prefer_if820() { *g=None; return false; }
         if g.is_none() {
             *g = MicPipe::open();
         }
@@ -171,6 +172,7 @@ impl MicPipeCell {
     /// Push PCM; reopen + retry once if the handle broke.
     pub fn write(&self, samples: &[i16]) {
         let mut g = self.lock();
+        if crate::driver::prefer_if820() { *g=None; return; }
         if g.is_none() {
             *g = MicPipe::open();
         }
@@ -188,6 +190,7 @@ impl MicPipeCell {
     /// next call reopens it.
     pub fn status(&self) -> i32 {
         let mut g = self.lock();
+        if crate::driver::prefer_if820() { *g=None; return 0; }
         if g.is_none() {
             *g = MicPipe::open();
         }

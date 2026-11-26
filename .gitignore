@@ -1,0 +1,23 @@
+# Local build/download caches and device state; source and upstream assets stay tracked.
+/windows/tools/
+/windows/build*/
+/windows/logs/
+/windows/if820/build*/
+/windows/if820/tools/
+/windows/if820/deps/
+/windows/if820/dist/
+/windows/if820/logs/
+/windows/if820/backups/
+/windows/if820/reference/
+/windows/pico2w/build*/
+/windows/pico2w/tools/
+/windows/pico2w/deps/
+/windows/pico2w/dist/
+/windows/pico2w/reference/
+**/__pycache__/
+*.pyc
+*.sqlite3*
+*.tlv
+*.download
+*.wav
+installation-receipt.json

@@ -42,6 +42,16 @@ pub struct Battery {
 /// The daemon's authoritative state, pushed to clients on connect and on change.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub connection_transport: String,
+    #[serde(default)]
+    pub transport_status: String,
+    #[serde(default)]
+    pub heart_rate_enabled: bool,
+    #[serde(default)]
+    pub heart_rate_state: String,
+    #[serde(default = "unknown_age")]
+    pub heart_rate_age_ms: i64,
     pub connected: bool,
     /// The AAP session is nominally up (`connected`) but the channel has gone
     /// silent — the AirPods are attached to Windows yet not talking to us, so the
@@ -95,6 +105,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub multipoint: Vec<ConnectedDevice>,
 }
+
+fn unknown_age() -> i64 { -1 }
 
 /// One host connected to the AirPods, as reported by the buds themselves.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

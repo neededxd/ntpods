@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Threading.Channels;
+using NTPods.WinUI.Services;
 
 namespace NTPods.WinUI.Ipc;
 
@@ -30,12 +31,44 @@ public sealed class DaemonClient : IDisposable
     private readonly Channel<byte[]> _outgoing =
         Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
         {
-            SingleReader = true,
+            SingleReader = false, // restart also drains stale commands
             SingleWriter = false,
         });
 
     private readonly CancellationTokenSource _cts = new();
     private bool _started;
+    private volatile bool _restarting;
+    private readonly SemaphoreSlim _restartGate = new(1, 1);
+    private string _transport = AppSettings.ConnectionTransport;
+    private string? _lastLaunchError;
+
+    public string TransportPreference => _transport;
+
+    /// Change transport without leaving commands queued for the previous device.
+    /// Never kill a daemon holding driver handles: failure leaves the old choice intact.
+    public async Task<bool> SetTransportAsync(string transport)
+    {
+        transport = ConnectionPreferences.Normalize(transport);
+        await _restartGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_transport == transport) return true;
+            _restarting = true;
+            while (_outgoing.Reader.TryRead(out _)) { }
+            bool stopped = await Task.Run(ShutdownExistingDaemonCore).ConfigureAwait(false);
+            if (!stopped) return false;
+            _transport = transport;
+            AppSettings.SetConnectionTransport(transport);
+            _lastLaunchError = null;
+            return true;
+        }
+        finally
+        {
+            while (_outgoing.Reader.TryRead(out _)) { }
+            _restarting = false;
+            _restartGate.Release();
+        }
+    }
 
     /// Start the two async pipe loops. They are launched directly (no Task.Run):
     /// each hits its first `await` at ConnectAsync almost immediately and then
@@ -54,6 +87,7 @@ public sealed class DaemonClient : IDisposable
 
     public void Send(object command)
     {
+        if (_restarting) return;
         var bytes = Encoding.UTF8.GetBytes(Wire.ToLine(command));
         _outgoing.Writer.TryWrite(bytes);
     }
@@ -85,6 +119,7 @@ public sealed class DaemonClient : IDisposable
             NamedPipeClientStream? pipe = null;
             try
             {
+                if (_restarting) { await Task.Delay(100, ct).ConfigureAwait(false); continue; }
                 pipe = new NamedPipeClientStream(".", EventsPipe, PipeDirection.In,
                     PipeOptions.Asynchronous);
                 try
@@ -94,7 +129,7 @@ public sealed class DaemonClient : IDisposable
                 catch (TimeoutException)
                 {
                     // Daemon not up yet — launch it (it's a sibling exe) and retry.
-                    TrySpawnDaemon();
+                    if (!_restarting) TrySpawnDaemon();
                     await Task.Delay(500, ct).ConfigureAwait(false);
                     continue;
                 }
@@ -129,6 +164,13 @@ public sealed class DaemonClient : IDisposable
             {
                 pipe?.Dispose();
                 ConnectionChanged?.Invoke(false);
+                SnapshotReceived?.Invoke(new Snapshot
+                {
+                    ConnectionTransport = _transport == "auto" ? "" : _transport,
+                    TransportStatus = _lastLaunchError ?? "Connecting to NTPods…",
+                    HeartRateEnabled = false,
+                    HeartRateState = "disabled",
+                });
             }
 
             try { await Task.Delay(500, ct).ConfigureAwait(false); }
@@ -161,6 +203,7 @@ public sealed class DaemonClient : IDisposable
             NamedPipeClientStream? pipe = null;
             try
             {
+                if (_restarting) { await Task.Delay(100, ct).ConfigureAwait(false); continue; }
                 pipe = new NamedPipeClientStream(".", CommandsPipe, PipeDirection.Out,
                     PipeOptions.Asynchronous);
                 try
@@ -216,11 +259,14 @@ public sealed class DaemonClient : IDisposable
     /// for the single-instance mutex + a reboot to resolve. Best-effort and fully
     /// guarded: any failure just falls through to the normal connect/spawn path.
     public static void ShutdownExistingDaemon()
+        => ShutdownExistingDaemonCore();
+
+    private static bool ShutdownExistingDaemonCore()
     {
         Process[] existing;
         try { existing = Process.GetProcessesByName("ntpodsd"); }
-        catch { return; }
-        if (existing.Length == 0) return;
+        catch { return false; }
+        if (existing.Length == 0) return true;
 
         try
         {
@@ -236,34 +282,44 @@ public sealed class DaemonClient : IDisposable
         {
             // Couldn't reach it (stuck daemon) — leave it be; never hard-kill.
             foreach (var p in existing) p.Dispose();
-            return;
+            return false;
         }
 
         // Let it actually exit (releasing the driver) before we spawn a fresh one.
+        bool stopped = true;
         foreach (var p in existing)
         {
-            try { p.WaitForExit(2000); } catch { }
+            try { if (!p.WaitForExit(3000)) stopped = false; } catch { stopped = false; }
             p.Dispose();
         }
+        return stopped;
     }
 
-    private static void TrySpawnDaemon()
+    private void TrySpawnDaemon()
     {
         try
         {
             var path = FindDaemon();
-            if (path is null) return;
-            Process.Start(new ProcessStartInfo
+            if (path is null)
+            {
+                _lastLaunchError = "NTPods companion is missing. Run the app from its complete installation folder.";
+                return;
+            }
+            var startInfo = new ProcessStartInfo
             {
                 FileName = path,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WorkingDirectory = Path.GetDirectoryName(path)!,
-            });
+            };
+            startInfo.ArgumentList.Add("--transport");
+            startInfo.ArgumentList.Add(_transport);
+            Process.Start(startInfo)?.Dispose();
+            _lastLaunchError = null;
         }
-        catch
+        catch (Exception ex)
         {
-            // Best effort — if we can't spawn it, keep retrying the connect.
+            _lastLaunchError = "Could not start NTPods: " + ex.Message;
         }
     }
 

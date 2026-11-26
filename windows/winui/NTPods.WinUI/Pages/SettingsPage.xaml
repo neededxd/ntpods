@@ -25,6 +25,23 @@
                      IsOpen="False"
                      IsClosable="True" />
 
+            <Border Style="{StaticResource Card}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Connection" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                    <ComboBox x:Name="TransportCombo" MinWidth="260"
+                              SelectionChanged="Transport_SelectionChanged">
+                        <ComboBoxItem Content="Automatic" Tag="auto" />
+                        <ComboBoxItem Content="IF820 USB dongle" Tag="if820" />
+                        <ComboBoxItem Content="Windows Bluetooth" Tag="windows" />
+                    </ComboBox>
+                    <TextBlock Text="Automatic uses the IF820 when connected. Windows Bluetooth uses your existing Windows Bluetooth setup. Changing this option reconnects audio."
+                               TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock x:Name="TransportStatusText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
+
             <!-- Appearance -->
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="8">

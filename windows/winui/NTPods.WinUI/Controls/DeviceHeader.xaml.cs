@@ -19,6 +19,7 @@ public sealed partial class DeviceHeader : UserControl
     // The artwork family currently shown, so we only reload the image when the
     // detected model actually changes (snapshots arrive several times a second).
     private string? _artFamily;
+    private bool _usesDongle;
 
     public DeviceHeader()
     {
@@ -28,6 +29,7 @@ public sealed partial class DeviceHeader : UserControl
     /// Render the header from a daemon Snapshot (name + connection state).
     public void Update(Snapshot s)
     {
+        _usesDongle = s.ConnectionTransport == "if820";
         // Don't clobber the name while the user is editing it.
         if (NameEdit.Visibility != Visibility.Visible)
             DeviceName.Text = string.IsNullOrWhiteSpace(s.DevName) ? "NTPods" : s.DevName;
@@ -42,6 +44,14 @@ public sealed partial class DeviceHeader : UserControl
         }
 
         StatusText.Text = Localize.Get(s.Connected ? "Status_Connected" : "Status_Disconnected");
+        var source = s.ConnectionTransport switch
+        {
+            "if820" => "IF820 USB dongle",
+            "windows" => "Windows Bluetooth",
+            _ => "Automatic connection",
+        };
+        TransportText.Text = string.IsNullOrWhiteSpace(s.TransportStatus)
+            ? source : $"{source} · {s.TransportStatus}";
         // Green = talking to us; Orange = attached but the channel went silent
         // (Repair appears); Gray = not connected.
         StatusDot.Fill = new SolidColorBrush(
@@ -97,7 +107,7 @@ public sealed partial class DeviceHeader : UserControl
             RenameHint.Target = DeviceName;
             RenameHint.Title = Localize.Get("Rename_WindowsNoticeTitle");
             RenameHint.Subtitle = Localize.Get("Rename_WindowsNoticeBody");
-            RenameHint.IsOpen = true;
+            RenameHint.IsOpen = !_usesDongle;
             return;
         }
         ExitEdit();

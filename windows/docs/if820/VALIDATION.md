@@ -1,0 +1,51 @@
+# Integrated app validation
+
+Date: **26 November 2026**, Europe/Bucharest. Target: **Ezurio Vela IF820 450-00185** and the user's **AirPods Pro 3**. This record distinguishes integrated-app evidence from the earlier standalone tests.
+
+The log paths below refer to local validation records from development. Raw device logs, installation receipts, recordings and health-history databases are intentionally excluded from this source repository.
+
+## Builds and automated checks
+
+- The user-mode host build and self-tests pass, including strict raw-command JSON parsing, packet bounds, microphone control fields and the existing audio codec/parser checks.
+- The Rust daemon's release build and eight tests pass. Transport tests cover framing, acknowledgement correlation and decoding; metadata regression coverage includes valid UTF-8 device text, and history tests cover session closing/flushing. Evidence: `logs/daemon-history-tests.log` and `logs/daemon-history-build.log`.
+- The WinUI build passes, including the connection-mode settings, live/stale heart-rate display and single-instance handoff guard. Isolated contract tests cover the new fields and the owner/duplicate/show/reacquire lifecycle without connecting to hardware.
+- The Classic ATT bridge passes MSVC `/W4 /WX /RTC1` mocked lifecycle tests: selected-peer inbound restriction, LEVEL_2 encryption, lazy outgoing open, copied/bounded queue, local/remote MTU enforcement, stale cancelled CIDs, incoming/outgoing collision, delayed bounded retries, connection timeout and queue clearing on disconnect. These are transport simulations, not hearing-assistance device validation.
+- FFmpeg's source archive matches the upstream pinned SHA256. Staging verifies runtime DLLs against that archive and records the actual final file hashes. The WinUI SQLite maintenance update removes the baseline vulnerable native dependency warning.
+
+## Physical integrated-app results
+
+- The main app's **Automatic** mode selected the connected IF820 and used its user-mode companion. The app received current AirPods telemetry through this route. Evidence: `logs/app-final-connection.json`.
+- Actual left/right battery levels appeared (one snapshot: left 80%, right 94%). The case level was unavailable and correctly remained unknown. Device metadata reported model `A3064`; the UTF-8 metadata parsing correction was rebuilt and validated on the real connection.
+- Fresh live heart-rate readings arrived in the main app. A read-only query confirmed **271 samples** in the latest SQLite session. Disabling monitoring cleared the live value and closed that session. BPM values are not reproduced in this document. Evidence: `logs/app-heart-rate.json`, `logs/app-final-heart-anc.json` and `logs/app-heart-off.json`; debug captures can contain readings.
+- During the final live verification, a fresh heart-rate graph was visibly observed in the main app. A read-only SQLite integrity check returned `ok`. These checks confirm the observed graph and database integrity at that time; they do not establish extended monitoring stability or every history-view interaction.
+- A noise-cancellation command was confirmed by actual mode-2 telemetry. The original mode was restored to mode 4 and observed. Command acknowledgement alone was not counted as confirmation.
+- The app's **Allow Off** toggle was exercised and returned to its previous false setting. No separate physical telemetry assertion was recorded for that feature, so it is not counted as independently confirmed device behavior.
+- Manual microphone-off was observed as false, then automatic microphone mode was restored. Evidence: `logs/app-manual-mic-off.json`.
+- A six-second 48 kHz stereo tone overlapped eight seconds of 64 kHz mono microphone capture. Windows completed both buffers, returned all **512,000 microphone frames**, and observed nonzero microphone signal. The user confirmed: **"Yes, clear in both AirPods."** Evidence: `logs/app-duplex-transition.json`. This verifies a short real audio run; it does not establish long-call stability or error-free operation for an extended session.
+- The new integrated host is staged in `windows/dist` and is included in the main app's per-user installation. The standalone host executable remains the separately validated version; the panel source gains cooperative ownership behavior without replacing that stable audio binary.
+- Quitting the main app stopped its daemon and new host; the standalone panel automatically resumed its original stable host executable. A two-second silent render overlapped three seconds of capture, completed all buffers, returned **192,000 microphone frames**, and observed microphone energy. Evidence: `logs/standalone-handoff-audio.json`.
+- The final return from the standalone panel to the main app also passed after the last daemon build. The main app regained the IF820 connection, with current battery/device telemetry and microphone availability. Evidence: `logs/app-final-handoff.json`. Together these checks confirm ownership handoff in both directions.
+- Secure Boot remained enabled during the integration work. The new IF820 path did not install a custom kernel driver or change test-signing settings.
+
+## Installed app replacement
+
+The integrated build replaced the current user's installed NTPods on 26 November 2026. All **571** manifest payload files were hash-verified before staging and after installation. The app, daemon and IF820 host were observed running exclusively from `%LOCALAPPDATA%\NTPods`; Automatic mode reconnected through IF820 with current earbud batteries and an active microphone. Evidence: `logs/installed-app-connection.json` and `logs/installation-receipt.json`.
+
+The existing settings file matched its backup byte for byte. The preserved heart-rate database passed `PRAGMA integrity_check` with `ok`, and its latest session was closed with 540 samples. The standalone host hash remained unchanged. Secure Boot remained enabled. Current-user shortcuts point to the installed main app, and the previous two Run entries were consolidated into the main app's `--tray` entry. A timestamped backup of the replaced binaries and user data was retained beneath the installation's `backups` directory.
+
+## Fork source-layout verification
+
+On 26 November 2026, the app and hardware projects were moved into this upstream-based fork without changing the installed app or flashing hardware. From the new paths, the release daemon build and eight tests, WinUI build and contract tests, IF820 host build/self-tests and strict ATT mock tests passed. BTstack was fetched from its pinned commit by the new dependency bootstrap. App build tools and NuGet packages reused existing local caches; no cache or generated binary is committed.
+
+The relocated IF820 helper checks passed (30 flash-helper checks, panel self-test, native framing/fuzz and heart-rate parser/lifecycle tests), as did the Pico checks (32 flash-helper checks, panel self-test and native protocol fuzz tests). The complete Pico firmware was not rebuilt during source migration. The physical results earlier in this document apply to the previously installed build; these source-layout checks do not replace a new hardware validation run.
+
+## Pending or unverified
+
+The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.
+
+- Hearing-assistance enable/configuration on the real AirPods. The raw ATT path is implemented, but it was **not physically enabled or tested**.
+- Device-by-device confirmation of every upstream feature, including behavior beyond the confirmed ANC commands and microphone modes.
+- Physical USB unplug/replug during playback or a call, repeated mode changes, and multiple-dongle behavior.
+- Extended calls/workouts, sleep/resume and new Windows sign-in behavior.
+
+The results establish the main app's core IF820 route, live telemetry, heart rate and short duplex audio. They do not establish complete physical feature parity.

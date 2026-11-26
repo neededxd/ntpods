@@ -26,6 +26,8 @@ public sealed class Battery
 public sealed class Snapshot
 {
     [JsonPropertyName("connected")] public bool Connected { get; set; }
+    [JsonPropertyName("connection_transport")] public string ConnectionTransport { get; set; } = "windows";
+    [JsonPropertyName("transport_status")] public string TransportStatus { get; set; } = "";
 
     /// The session is nominally up but the AAP channel has gone silent: the AirPods
     /// are attached to Windows yet not talking to the daemon, so the hi-res mic and
@@ -48,6 +50,10 @@ public sealed class Snapshot
     [JsonPropertyName("volume")] public byte Volume { get; set; }
     [JsonPropertyName("muted")] public bool Muted { get; set; }
     [JsonPropertyName("heart_rate")] public ushort? HeartRate { get; set; }
+    // Nullable keeps an older Windows daemon compatible: it did not report intent.
+    [JsonPropertyName("heart_rate_enabled")] public bool? HeartRateEnabled { get; set; }
+    [JsonPropertyName("heart_rate_state")] public string HeartRateState { get; set; } = "";
+    [JsonPropertyName("heart_rate_age_ms")] public long HeartRateAgeMs { get; set; } = -1;
 
     // Device metadata from the 0x1D packet (empty until it arrives). Serial is
     // sensitive — the Settings page keeps these hidden behind a reveal toggle.

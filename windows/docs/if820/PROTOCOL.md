@@ -1,0 +1,76 @@
+# Main app to IF820 companion protocol
+
+The WinUI app still uses the existing NTPods named-pipe protocol. The Rust daemon can now route its existing feature handlers to the IF820 child through bounded newline-delimited JSON. The child owns the Bluetooth radio and audio codecs; audio PCM and microphone access units are never forwarded through this JSON control interface.
+
+## Processes and ownership
+
+The app launches `ntpodsd.exe --transport auto|if820|windows`. The daemon preserves `Local\NTPodsDaemonSingleton` and the existing `NTPods-events`, `NTPods-cmds`, `NTPods-l2cap-rx` and `NTPods-l2cap-tx` pipe names. The integrated app is an alternative owner of these resources, not a second independent legacy-daemon session.
+
+For the integrated daemon's entire lifetime, including Windows mode, it holds `Local\NTPodsIF820.Integrated`. The updated standalone panel detects this ownership signal and yields its child until the daemon exits. In IF820 mode the daemon discovers present `CAFE:4012` USB serial interfaces, joins MI_00 (HCI) and MI_02 (audio) by their actual USB parent, and requires exactly one complete pair.
+
+The hidden child command line is:
+
+```text
+NTPods-IF820.exe --external-controls --hci-port COMx --audio-port COMy
+```
+
+In external mode, standard output contains machine-readable `@NTPODS ` records. Normal BTstack diagnostic output is suppressed so it cannot interleave with a JSON line. The child's stdin must remain open; EOF requests shutdown. The daemon requests graceful quit before its bounded shutdown fallback.
+
+## Commands
+
+Each command is one ASCII JSON object followed by a newline. Optional `id` is an unsigned 32-bit integer and is echoed in acknowledgements. Strings do not accept JSON escapes; raw packet bytes are hexadecimal instead. Unknown or duplicate fields, invalid booleans, trailing data, invalid channels, odd-length hex, empty payloads and oversized packets are rejected.
+
+| Command | Required fields | Meaning |
+| --- | --- | --- |
+| `status` | `cmd` | Request a current status record; no separate acknowledgement. |
+| `raw_send` | `cmd`, `channel`, `data` | Queue a raw AACP or ATT control packet; external mode only. |
+| `mic_mode` | `cmd`, `auto`, `manual` | Set microphone policy. Effective intent is `manual || (auto && WindowsCaptureActive)`. |
+| `anc` | `cmd`, `mode` | Queue listening mode 1=off, 2=ANC, 3=transparency, 4=adaptive. |
+| `pair` | `cmd` | Disconnect and scan for pairing. |
+| `reconnect` | `cmd` | Request connection to the saved peer. |
+| `disconnect` | `cmd` | Disconnect the peer and stop automatic reconnect until requested again. |
+| `heart_rate` | `cmd`, `enabled` | Standalone only; rejected in external mode because the main daemon owns RTBuddy activation/decoding/history. |
+
+Examples:
+
+```json
+{"cmd":"raw_send","channel":"aacp","data":"0400040009000d02000000","id":1}
+{"cmd":"raw_send","channel":"att","data":"0a2a00","id":2}
+{"cmd":"mic_mode","auto":true,"manual":false,"id":3}
+{"cmd":"status"}
+```
+
+The shutdown request is the exact special line `{"cmd":"quit"}` followed by a newline, without an ID or additional whitespace. It is handled before the general command parser.
+
+Maximum raw payload: **4,092 bytes**, additionally constrained by the negotiated remote MTU. `data` is case-insensitive hex with two characters per byte. The stdin command buffer is 8,448 bytes; overflowing a line or the 32-command queue ends the session instead of silently losing commands. The Bluetooth loop handles at most four commands per iteration so control bursts do not monopolize audio work.
+
+## Child events
+
+Every record is prefixed with `@NTPODS `, for example:
+
+```text
+@NTPODS {"event":"ack","cmd":"raw_send","ok":true,"error":"","channel":"aacp","id":1}
+@NTPODS {"event":"packet","channel":"att","data":"0b..."}
+```
+
+The ellipsis above is descriptive, not valid wire hex. A successful acknowledgement means the packet was **accepted for asynchronous transmission**. It does not confirm that the AirPods applied a setting. The daemon matches both command name and ID, discards unrelated acknowledgements, serializes transactions, and uses a three-second acknowledgement timeout.
+
+- `packet`: `channel` is `aacp` or `att`; `data` contains a complete received L2CAP control payload as lowercase hex. AACP microphone audio is consumed by the host and excluded. The daemon's existing parsers handle protocol-level framing and fragmented RTBuddy messages.
+- `status`: existing fields include `connected`, `aacp`, `mic`, `anc`, `left`, `right`, `case`, `hci_ready`, `playback` and `audio_bridge`. Battery `-1` and ANC `0` mean unknown. `aacp` becomes true after paced initialization settles, not merely when the channel opens.
+- Additional status fields: `external_controls`, `mic_auto`, `mic_manual`, `peer_address`, `local_address`, `device_name`, `att_ready`, `att_registered`, `att_incoming`, `att_error` and `control_drops`. `device_name` is a generic host fallback; the daemon obtains actual device metadata from AACP.
+- Host `heart_rate_*` fields remain for standalone compatibility. In external mode, the main daemon owns heart rate, so its app-facing readings come from received AACP/RTBuddy packets rather than those host fields.
+- `error`: includes a readable `error` string. The daemon reports connection failures instead of treating an open serial port as a working AirPods session.
+
+The child uses a 128-slot control/output queue serviced by a separate writer thread. Pipe backpressure therefore does not block the Bluetooth/audio loop. Drops increment `control_drops`; the daemon treats nonzero drops as a failed control session. Its receive queues are separately bounded (128 AACP, 64 ATT, 32 acknowledgements), and overlong or incomplete output lines fail closed at 16,384 bytes.
+
+## Classic ATT behavior
+
+PSM **0x001F** is registered with security **LEVEL_2**. Only the current selected AirPods peer may open an incoming channel. An outgoing channel is opened lazily when the first ATT PDU needs sending. Peer disconnects clear queued transactions; late events from retired channels cannot attach to a new peer.
+
+ATT queues at most eight copied packets, each no larger than 4,092 bytes and the remote/local MTU. Open attempts are bounded to three with 750 ms backoff and a 10-second open timeout. Send failures retry after 50 ms up to twenty attempts. These retries do not rebuild the shared audio link. `att_error` reports the last BTstack status or a local error in `0x10001..0x10006` (no peer, invalid packet, full queue, MTU exceeded, open timeout, exhausted retries).
+
+This path carries the existing hearing-assistance implementation. Its physical AirPods behavior has not been validated; transport acceptance is not a hearing-assistance success result.
+
+## App-facing state and data
+
+The existing snapshot gains `connection_transport`, `transport_status`, `heart_rate_enabled`, `heart_rate_state` and `heart_rate_age_ms`. The UI uses current state and age to clear stale BPM. The main daemon retains the upstream heart-rate database functionality; explicit debug captures of control/status events can also contain device metadata or heart-rate samples. No such values are included in this protocol document's examples.

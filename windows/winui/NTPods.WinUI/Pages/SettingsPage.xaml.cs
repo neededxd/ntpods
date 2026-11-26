@@ -23,6 +23,7 @@ public sealed partial class SettingsPage : UserControl
 
     private bool _applyingLang;
     private bool _applyingStartup;
+    private bool _applyingTransport = true;
 
     public SettingsPage()
     {
@@ -42,6 +43,50 @@ public sealed partial class SettingsPage : UserControl
         catch { }
 
         InitLanguageCombo();
+        SelectTransport(AppSettings.ConnectionTransport);
+        _applyingTransport = false;
+    }
+
+    private void SelectTransport(string transport)
+    {
+        foreach (var entry in TransportCombo.Items)
+            if (entry is ComboBoxItem item && (string?)item.Tag == transport)
+            {
+                TransportCombo.SelectedItem = item;
+                return;
+            }
+    }
+
+    private async void Transport_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_applyingTransport || Client is null) return;
+        var transport = (TransportCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
+        TransportCombo.IsEnabled = false;
+        try
+        {
+            TransportStatusText.Text = "Reconnecting…";
+            if (!await Client.SetTransportAsync(transport))
+            {
+                SettingsInfoBar.Title = "Connection was not changed";
+                SettingsInfoBar.Message = "The current companion did not exit cleanly. Quit NTPods, then reopen it and try again.";
+                SettingsInfoBar.Severity = InfoBarSeverity.Warning;
+                SettingsInfoBar.IsOpen = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            SettingsInfoBar.Title = "Could not change connection";
+            SettingsInfoBar.Message = ex.Message;
+            SettingsInfoBar.Severity = InfoBarSeverity.Error;
+            SettingsInfoBar.IsOpen = true;
+        }
+        finally
+        {
+            _applyingTransport = true;
+            SelectTransport(Client.TransportPreference);
+            _applyingTransport = false;
+            TransportCombo.IsEnabled = true;
+        }
     }
 
     /// Select the persisted UI language on load, without firing the restart hint.
@@ -108,6 +153,7 @@ public sealed partial class SettingsPage : UserControl
     /// Fill the (hidden-by-default) device-info card from the 0x1D metadata.
     public void UpdateDeviceInfo(Snapshot s)
     {
+        TransportStatusText.Text = s.TransportStatus;
         ModelText.Text = FriendlyModel(s.Model);
         FirmwareText.Text = string.IsNullOrWhiteSpace(s.Firmware) ? "—" : s.Firmware;
         SerialText.Text = string.IsNullOrWhiteSpace(s.Serial) ? "—" : s.Serial;

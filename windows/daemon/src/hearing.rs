@@ -151,9 +151,10 @@ fn write_settings(
     put_f32(&mut val, OFF_OWN_VOICE, own_voice);
 
     // 3) Write it back.
-    let _ = drv.att_send(&att_write_pdu(H_SETTINGS, &val));
+    drv.att_send(&att_write_pdu(H_SETTINGS, &val)).map_err(|e|format!("ATT settings write failed: {e}"))?;
     let wn = drv.att_recv(ATT_TIMEOUT_MS, &mut b).unwrap_or(0);
-    let wr = if wn >= 1 && b[0] == 0x13 { "ok" } else { "no-resp" };
+    if wn != 1 || b[0] != 0x13 {return Err("AirPods did not acknowledge hearing-assistance settings".into());}
+    let wr="ok";
 
     Ok(format!(
         "hearing aid ON: wrote {} bytes leftAmp={left_amp:.2} rightAmp={right_amp:.2} conv={conv_boost} eqL={left_eq:?} write={wr}",

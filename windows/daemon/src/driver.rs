@@ -17,6 +17,40 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::core::GUID;
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TransportMode { Auto, If820, Windows }
+static MODE: OnceLock<TransportMode> = OnceLock::new();
+pub fn configure(mode: &str) -> io::Result<()> {
+    let mode = match mode { "auto" => TransportMode::Auto, "if820" => TransportMode::If820, "windows" => TransportMode::Windows,
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput,"Transport must be auto, if820 or windows")) };
+    MODE.set(mode).map_err(|_| io::Error::new(io::ErrorKind::AlreadyExists,"Transport already configured"))
+}
+pub fn mode() -> TransportMode { *MODE.get().unwrap_or(&TransportMode::Auto) }
+pub fn prefer_if820() -> bool { mode()==TransportMode::If820 || (mode()==TransportMode::Auto && crate::if820::available()) }
+
+#[derive(Clone)]
+pub enum Driver { Windows(KernelDriver), If820(Arc<crate::if820::Session>) }
+impl Driver {
+    pub fn open() -> io::Result<Self> { if prefer_if820() { crate::if820::Session::open().map(Self::If820) } else { KernelDriver::open().map(Self::Windows) } }
+    pub fn is_if820(&self) -> bool { matches!(self,Self::If820(_)) }
+    pub fn should_switch(&self) -> bool { self.is_if820()!=prefer_if820() }
+    pub fn connect(&self, addr:u64, psm:u16) -> io::Result<bool> { match self { Self::Windows(d)=>d.connect(addr,psm), Self::If820(d)=>d.connect() } }
+    pub fn send(&self,data:&[u8]) -> io::Result<()> { match self { Self::Windows(d)=>d.send(data), Self::If820(d)=>d.send("aacp",data) } }
+    pub fn recv(&self,t:u32,b:&mut[u8]) -> io::Result<usize> { match self { Self::Windows(d)=>d.recv(t,b), Self::If820(d)=>d.recv("aacp",t.min(500),b) } }
+    pub fn att_send(&self,data:&[u8]) -> io::Result<()> { match self { Self::Windows(d)=>d.att_send(data), Self::If820(d)=>d.send("att",data) } }
+    pub fn att_recv(&self,t:u32,b:&mut[u8]) -> io::Result<usize> { match self { Self::Windows(d)=>d.att_recv(t,b), Self::If820(d)=>d.recv("att",t,b) } }
+    pub fn status(&self) -> io::Result<u32> { match self { Self::Windows(d)=>d.status(), Self::If820(d)=>d.status() } }
+    pub fn att_diag(&self) -> io::Result<(i32,u32,u32,i32,u32)> { match self {
+        Self::Windows(d)=>d.att_diag(), Self::If820(d)=> { let s=d.snapshot().value; Ok((0,s["att_registered"].as_bool().unwrap_or(false) as u32,s["att_incoming"].as_u64().unwrap_or(0) as u32,s["att_error"].as_i64().unwrap_or(0) as i32,s["att_ready"].as_bool().unwrap_or(false) as u32)) } } }
+    pub fn host_status(&self) -> Option<crate::if820::HostStatus> { match self { Self::If820(d)=>Some(d.snapshot()),_=>None } }
+    pub fn mic_mode(&self,auto:bool,manual:bool)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"mic_mode","auto":auto,"manual":manual})),_=>Ok(()) } }
+    pub fn disconnect(&self)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"disconnect"})),_=>Ok(()) } }
+    pub fn reconnect(&self)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"reconnect"})),_=>Ok(()) } }
+    pub fn close_now(&self) { match self { Self::Windows(d)=>d.close_now(),Self::If820(d)=>d.close() } }
+    pub fn close_if820(&self) { if let Self::If820(d)=self {d.close();} }
+}
 
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -45,7 +79,7 @@ impl Drop for DriverHandle {
 }
 
 #[derive(Clone)]
-pub struct Driver {
+struct KernelDriver {
     handle: Arc<DriverHandle>,
 }
 
@@ -73,10 +107,10 @@ fn ioctl(handle: HANDLE, code: u32, input: &[u8], output: &mut [u8]) -> io::Resu
     }
 }
 
-impl Driver {
-    pub fn open() -> io::Result<Driver> {
+impl KernelDriver {
+    pub fn open() -> io::Result<KernelDriver> {
         let handle = open_driver()?;
-        Ok(Driver {
+        Ok(KernelDriver {
             handle: Arc::new(DriverHandle(handle)),
         })
     }

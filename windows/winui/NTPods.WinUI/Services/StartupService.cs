@@ -5,9 +5,8 @@ using Microsoft.Win32;
 namespace NTPods.WinUI.Services;
 
 /// Manages "run NTPods at Windows login" via the per-user Run registry key
-/// (HKCU\...\Run — no admin needed). Registers both the headless daemon and the
-/// WinUI app (started minimised to the tray), mirroring what the installer sets up,
-/// so the user can turn login-startup on/off from Settings.
+/// (HKCU\...\Run — no admin needed). The WinUI app starts minimized and launches
+/// one daemon with the saved connection preference.
 public static class StartupService
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -37,9 +36,9 @@ public static class StartupService
                 var app = Environment.ProcessPath; // this exe (ntpods-winui.exe)
                 if (!string.IsNullOrEmpty(app))
                     k.SetValue(AppValue, $"\"{app}\" --tray");
-                var daemon = FindDaemon();
-                if (daemon is not null)
-                    k.SetValue(DaemonValue, $"\"{daemon}\"");
+                // The app launches one daemon with its saved transport preference.
+                // A second independent startup entry could race with the old mode.
+                k.DeleteValue(DaemonValue, throwOnMissingValue: false);
             }
             else
             {

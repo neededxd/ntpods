@@ -8,11 +8,13 @@ use windows::core::Interface;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
-    MMDeviceEnumerator, eConsole, eRender,
+    IMMDevice, DEVICE_STATE_ACTIVE, MMDeviceEnumerator, eConsole, eRender,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ,
 };
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 
 /// Join the process MTA for the calling thread. Idempotent-safe (a second call
 /// returns S_FALSE). Every daemon thread that touches volume must call this.
@@ -22,11 +24,32 @@ pub fn init() {
     }
 }
 
+fn render_device(enumerator: &IMMDeviceEnumerator) -> windows::core::Result<IMMDevice> {
+    unsafe {
+        if !crate::driver::prefer_if820() { return enumerator.GetDefaultAudioEndpoint(eRender,eConsole); }
+        let devices=enumerator.EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE)?;
+        let mut found=None;
+        for i in 0..devices.GetCount()? {
+            let device=devices.Item(i)?;
+            let Ok(store)=device.OpenPropertyStore(STGM_READ) else {continue};
+            let Ok(value)=store.GetValue(&PKEY_Device_FriendlyName) else {continue};
+            let Ok(raw)=PropVariantToStringAlloc(&value) else {continue};
+            let name=raw.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+            if name.contains("NTPods IF820 Audio") {
+                // Never adjust a guessed device when more than one matching output exists.
+                if found.is_some() {return Err(windows::core::Error::from_hresult(windows::core::HRESULT(0x80070057u32 as i32)));}
+                found=Some(device);
+            }
+        }
+        found.ok_or_else(||windows::core::Error::from_hresult(windows::core::HRESULT(0x80070490u32 as i32)))
+    }
+}
 fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let device = render_device(&enumerator)?;
         device.Activate(CLSCTX_ALL, None)
     }
 }
@@ -98,7 +121,7 @@ pub fn any_render_active() -> bool {
         ) else {
             return false;
         };
-        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+        let Ok(device) = render_device(&enumerator) else {
             return false;
         };
         let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {

@@ -15,6 +15,7 @@ public partial class App : Application
 
     private MainWindow? _window;
     private TrayController? _tray;
+    private AppInstanceGuard? _instance;
 
     // The connection "island" popup. A single instance is reused so reconnect
     // spam re-populates it rather than stacking multiple popups; it self-closes
@@ -35,8 +36,24 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        var argv = Environment.GetCommandLineArgs();
+        bool startHidden = (Array.IndexOf(argv, "--tray") >= 0
+                         || Array.IndexOf(argv, "--minimized") >= 0)
+                         && Array.IndexOf(argv, "--show") < 0;
+        _instance = new AppInstanceGuard();
+        if (!_instance.TryOwn())
+        {
+            if (!startHidden) _instance.RequestShow();
+            _instance.Dispose();
+            _instance = null;
+            Daemon.Dispose();
+            Exit();
+            return;
+        }
         // The main window is created hidden; closing it hides back to the tray.
         _window = new MainWindow(Daemon);
+        _instance.WatchShow(() =>
+            _window.DispatcherQueue.TryEnqueue(() => _window.ShowFromTray()));
 
         _tray = new TrayController(
             onOpen: () => _window.ShowFromTray(),
@@ -92,10 +109,7 @@ public partial class App : Application
         // passes "--tray", so at login only the tray icon appears and the window
         // opens on demand (double-click the tray, or "Open"); closing it hides it
         // back to the tray.
-        var argv = Environment.GetCommandLineArgs();
-        bool startHidden = Array.IndexOf(argv, "--tray") >= 0
-                        || Array.IndexOf(argv, "--minimized") >= 0;
-        if (!startHidden) _window.Activate();
+        if (!startHidden) _window.ShowFromTray();
     }
 
     /// Create (or reuse) the single island window and play the connect popup.
@@ -154,6 +168,8 @@ public partial class App : Application
         Notifier.Unregister();
         _tray?.Dispose();
         Daemon.Dispose();
+        _instance?.Dispose();
+        _instance = null;
         Exit();
     }
 }
