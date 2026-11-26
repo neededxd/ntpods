@@ -22,6 +22,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Firmware build failed.' }
     & (Join-Path $picotool 'picotool.exe') info -a (Join-Path $build 'ntpods_if820_bridge.uf2')
     if ($LASTEXITCODE -ne 0) { throw 'UF2 validation failed.' }
+    $null = New-Item -ItemType Directory -Path (Join-Path $project 'dist') -Force
     foreach ($extension in @('uf2','elf')) {
         Copy-Item -LiteralPath (Join-Path $build "ntpods_if820_bridge.$extension") -Destination (Join-Path $project "dist/NTPods-IF820-Bridge.$extension") -Force
     }
