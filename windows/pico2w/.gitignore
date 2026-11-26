@@ -1,0 +1,13 @@
+build*/
+deps/
+tools/
+reference/
+*.log
+*.download
+dist/
+logs/
+backups/
+**/__pycache__/
+*.wav
+*.sqlite3*
+scripts/controls-preview.png

@@ -1,0 +1,35 @@
+NTPods Pico 2 W - AirPods Pro 3
+==============================
+
+This is a source checkout; compiled images are not committed. First install Git,
+CMake, Ninja and Python on PATH, then run BUILD-FIRMWARE.cmd. It downloads pinned
+build dependencies and produces dist\NTPods-Pico2W.uf2 plus a verified manifest.
+
+1. Hold BOOTSEL on your Raspberry Pi Pico 2 W while connecting its USB DATA cable.
+   Release BOOTSEL when the RP2350 drive appears in Explorer.
+2. Double-click FLASH-PICO.cmd in this folder.
+   Alternatively, copy dist\NTPods-Pico2W.uf2 onto the RP2350 drive yourself.
+   The drive disappears when the Pico reboots. No driver installer is needed.
+3. Put your AirPods Pro 3 into Bluetooth pairing mode near the dongle.
+   The dongle scans automatically on first use. To start a new pairing later,
+   hold the Pico's BOOTSEL button for more than one second, then release it.
+4. In Windows Sound settings, choose NTPods Pico for BOTH output and input.
+   Choose it in Discord/Teams/etc. too if those apps have a separate selector.
+5. Play audio and record a short microphone sample together to check both paths.
+   Allow about 10 seconds after plugging in for microphone initialization.
+
+After initial setup, plug in normally WITHOUT holding BOOTSEL. The dongle
+remembers pairing and this build retries the saved AirPods automatically.
+Audio works without the original NTPods application or the control panel.
+
+Optional: double-click OPEN-CONTROLS.cmd, select the dongle's COM port and Connect.
+The panel shows battery/status and offers Off / Noise cancellation /
+Transparency / Adaptive, pairing and reconnect controls.
+
+Leave Secure Boot enabled. Do not run the original Windows driver's installer
+for this dongle. Existing Windows drivers and boot settings are not changed.
+
+This image compiled and passed software checks, but has not been tested on
+your physical Pico/AirPods. The audio base is experimental upstream firmware
+tested by its author with AirPods Pro 3 and Windows 11. See README.md for
+limitations, recovery firmware, source/build instructions and hardware checks.
