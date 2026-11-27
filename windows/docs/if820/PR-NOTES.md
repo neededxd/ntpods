@@ -14,8 +14,10 @@ Boot enabled and Windows' built-in USB audio/serial drivers.
   display, history flush on shutdown and a single main-app instance.
 - Preserves monitoring intent across reconnects, recovers boundedly from a
   stopped sensor feed and prevents media sends after a rejected audio START.
-- Removes the extra Bluetooth startup volume reduction while retaining Windows
-  USB volume/mute and reporting confirmed remote volume for diagnostics.
+- Adds opt-in AirPods/Windows volume synchronization with firmware 0.2.0:
+  confirmed remote gain, a Core Audio hardware-volume guard, leased PCM gain
+  bypass, ordered volume events and gesture mirroring. USB mute remains active;
+  older firmware and the separate standalone panel retain legacy gain.
 - Preserves manual volume changes during Conversation Awareness and clears
   pending reductions on microphone activation, feature-off and disconnect.
 - Retains standalone IF820 and earlier Pico source, build dependencies, tests,
@@ -36,6 +38,13 @@ AirPods feature was physically exercised. Hearing-assistance enablement,
 extended calls/workouts, sleep/resume and repeated unplug/replug remain unverified.
 Head gestures and a selectable low-latency mode are proposals only; see
 [their feasibility notes](FUTURE-FEATURES.md).
+
+The volume-synchronization path has native firmware/host and daemon regression
+coverage. With firmware 0.2.0 installed, the user confirmed bidirectional volume
+gestures, both app indicators following, clear audio in both earbuds, and normal
+speech-triggered CA reduction/restoration. Physical fault/lease recovery,
+mute/pause and repeated reconnect stress remain unverified. Queued acknowledgements
+alone do not establish remote application; see [the volume protocol](PROTOCOL.md#synchronized-volume).
 
 Raw logs, health-history databases, recordings, pairing stores, installed files,
 device backups, downloaded vendor firmware and tool caches are excluded. The

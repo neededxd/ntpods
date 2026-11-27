@@ -14,6 +14,7 @@ mod bt;
 mod devnode;
 mod driver;
 mod if820;
+mod if820_volume;
 mod eld;
 mod gatt;
 mod hearing;
@@ -242,8 +243,11 @@ impl Ctx {
     /// Broadcast the current state (with the live mic/auto flags folded in).
     fn push_state(&self) {
         let dongle = self.driver_cell.lock().unwrap().as_ref().and_then(|d|d.host_status());
+        let (hardware_volume, hardware_volume_sync) = if820_volume::hardware_reading(dongle.as_ref());
         let snap = {
             let mut s = self.state.lock().unwrap();
+            s.hardware_volume = hardware_volume;
+            s.hardware_volume_sync = hardware_volume_sync;
             s.mic_recording = self.mic_on.load(Ordering::Relaxed);
             s.mic_available = dongle.as_ref().map(|h| h.received.elapsed()<Duration::from_secs(5) && h.value["audio_bridge"]==true).unwrap_or_else(|| self.pipe.is_open());
             if let Some(h)=&dongle {
@@ -290,11 +294,16 @@ impl Ctx {
     fn sync_volume(&self) {
         let vol = volume::get().unwrap_or(0);
         let muted = volume::is_muted();
+        let host = self.driver_cell.lock().unwrap().as_ref().and_then(|d| d.host_status());
+        let (hardware_volume, hardware_volume_sync) = if820_volume::hardware_reading(host.as_ref());
         let changed = {
             let mut s = self.state.lock().unwrap();
-            let c = s.volume != vol || s.muted != muted;
+            let c = s.volume != vol || s.muted != muted
+                || s.hardware_volume != hardware_volume || s.hardware_volume_sync != hardware_volume_sync;
             s.volume = vol;
             s.muted = muted;
+            s.hardware_volume = hardware_volume;
+            s.hardware_volume_sync = hardware_volume_sync;
             c
         };
         if changed {
@@ -2450,6 +2459,10 @@ fn main() {
             let c = ctx.clone();
             thread::spawn(move || poll_mic(c));
         }
+    }
+    {
+        let c = ctx.clone();
+        thread::spawn(move || if820_volume::run(c));
     }
     // Volume poller: keep the Snapshot's volume/mute fresh (the daemon owns
     // volume) so the tray renders it — runs regardless of a paired device.

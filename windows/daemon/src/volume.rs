@@ -75,6 +75,16 @@ fn try_set(percent: u8) -> bool {
     false
 }
 
+/// Only negotiate gain bypass when Windows delegates master gain to this
+/// endpoint. A software-volume endpoint would otherwise attenuate twice.
+pub fn hardware_volume_endpoint() -> Option<(String, u8)> {
+    if !crate::driver::prefer_if820() { return None; }
+    let (id, endpoint, percent) = duck_endpoint()?;
+    let support = unsafe { endpoint.QueryHardwareSupport().ok()? };
+    if support & windows::Win32::Media::Audio::ENDPOINT_HARDWARE_SUPPORT_VOLUME == 0 { return None; }
+    Some((id, percent))
+}
+
 pub fn is_muted() -> bool {
     endpoint()
         .and_then(|v| unsafe { v.GetMute() })
@@ -181,6 +191,18 @@ fn set_duck_endpoint(endpoint: &Option<(String, IAudioEndpointVolume, u8)>, perc
 }
 
 impl ConvDuck {
+    /// A genuine earbud gesture takes ownership only after its volume was
+    /// mirrored successfully to the same Windows endpoint. Telemetry alone
+    /// must not abandon a pending Conversational Awareness restoration.
+    pub fn remote_set(&mut self, expected_id: &str, percent: u8) -> Option<u8> {
+        let endpoint = duck_endpoint().filter(|(id, _, _)| id == expected_id);
+        if !set_duck_endpoint(&endpoint, percent) { return None; }
+        if self.state.user_override() { crate::log("CA: earbud gesture overrides current conversation"); }
+        let (_, volume, _) = endpoint?;
+        let actual = unsafe { volume.GetMasterVolumeLevelScalar().ok()? };
+        Some((actual * 100.0).round().clamp(0.0, 100.0) as u8)
+    }
+
     /// Apply a Conversational Awareness status, Apple-style (aggressive): the
     /// media drops to a low background level so you focus on the conversation
     /// (the AirPods add the transparency/voice boost themselves). Mirrors iOS /

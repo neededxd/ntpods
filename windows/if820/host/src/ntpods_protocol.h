@@ -8,14 +8,14 @@
 
 typedef enum {
     NTPODS_INVALID, NTPODS_STATUS, NTPODS_ANC, NTPODS_PAIR, NTPODS_RECONNECT, NTPODS_HEART_RATE,
-    NTPODS_RAW_SEND, NTPODS_MIC_MODE, NTPODS_DISCONNECT
+    NTPODS_RAW_SEND, NTPODS_MIC_MODE, NTPODS_DISCONNECT, NTPODS_VOLUME_SYNC, NTPODS_VOLUME
 } ntpods_command_kind;
 #define NTPODS_CONTROL_MAX 4092
 #define NTPODS_COMMAND_MAX 8448
 typedef struct {
     ntpods_command_kind kind;
-    uint8_t mode;
-    bool enabled, automatic, manual, att, have_id;
+    uint8_t mode, volume;
+    bool enabled, automatic, manual, att, have_id, have_volume;
     uint32_t id;
     uint16_t size;
     uint8_t data[NTPODS_CONTROL_MAX];

@@ -22,6 +22,31 @@ Changing mode restarts the companion connection, so audio reconnects briefly. Th
 
 The main app reuses its existing feature handlers over raw AACP and Classic ATT channels carried by the dongle companion. This includes device telemetry, listening-mode and feature controls, heart rate/history, and the hearing-assistance message path. Implementing a transport does not establish that every AirPods firmware feature behaves correctly on the physical device; see validation status below.
 
+## AirPods and Windows volume
+
+The new synchronized-volume path requires bridge firmware **0.2.0** and the
+matching companion/daemon. It connects AirPods volume gestures to the Windows
+and NTPods percentage, and sends Windows slider changes back to the AirPods.
+Conversation Awareness reductions use that same control path; a successfully
+mirrored manual gesture takes ownership of the current conversation cycle.
+Below the existing volume slider, a read-only **AirPods hardware volume**
+indicator shows the confirmed earbud level as a percentage and raw value
+(for example, `55% · 70/127`). It shows `--` when unavailable and appears only
+for the IF820 transport.
+
+The daemon checks that Windows delegates volume to the dongle's hardware
+control before enabling this mode. After the AirPods accept the requested
+level, the firmware bypasses its PCM volume gain so the same adjustment is
+not applied twice. USB mute always remains effective. Short renewable leases
+return the bridge to its original gain mode if its owner stops responding.
+Older firmware and the separate standalone panel keep their existing volume
+behavior. The firmware update is separate from installing the app.
+
+**Hardware validation of this new synchronization path is pending.** The
+earlier playback, microphone and Conversation Awareness results below do not
+cover volume gestures with the new firmware. See [PROTOCOL.md](PROTOCOL.md#synchronized-volume)
+for negotiation, failure behavior and current event-classification limits.
+
 ## Replace the installed app
 
 After building and staging the app, run this command from `windows` in PowerShell:

@@ -15,6 +15,7 @@ static bool speaker_open, mic_open, mic_primed;
 static int16_t volume_db;
 static uint8_t muted;
 static int32_t gain_q15 = 32768;
+static bool gain_bypass;
 
 static void ring_write(uint8_t *ring, uint32_t *read, uint32_t *write,
                        const uint8_t *data, uint32_t len, uint32_t *drops) {
@@ -29,6 +30,13 @@ static void ring_read(const uint8_t *ring, uint32_t *read, uint8_t *data, uint32
 void audio_reset(void) {
     play_read=play_write=mic_read=mic_write=0;
     mic_primed=false;
+}
+void audio_set_gain_bypass(bool enabled) {
+    if (gain_bypass==enabled) return;
+    gain_bypass=enabled;
+    // Do not mix already-scaled PCM with the new gain mode. Microphone state
+    // is independent and must survive an ordinary volume ownership change.
+    play_read=play_write=0;
 }
 void audio_state(uint8_t state[4]) {
     state[0]=speaker_open; state[1]=mic_open; state[2]=1; state[3]=0;
@@ -57,8 +65,9 @@ bool tud_audio_rx_done_post_read_cb(uint8_t rhport, uint16_t n, uint8_t func_id,
         uint16_t got=tud_audio_read(samples,want);
         if (!got) break;
         n-=got;
-        // Hardware volume/mute are applied here, before encoding on the PC.
-        for (uint16_t i=0;i<got/2;i++) samples[i] = muted ? 0 : (int16_t)(((int32_t)samples[i]*gain_q15)>>15);
+        // Legacy hosts retain USB hardware gain. A leased opt-in lets a host
+        // manage the remote gain instead; USB mute remains unconditional.
+        for (uint16_t i=0;i<got/2;i++) samples[i] = muted ? 0 : gain_bypass ? samples[i] : (int16_t)(((int32_t)samples[i]*gain_q15)>>15);
         if (tud_cdc_n_connected(1) && (got%4)==0)
             ring_write(playback,&play_read,&play_write,(const uint8_t *)samples,got,&play_drops);
     }

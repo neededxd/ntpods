@@ -20,6 +20,7 @@
 #include "compat.h"
 #include "if820_chipset.h"
 #include "ntpods_protocol.h"
+#include "volume_sync.h"
 #include "heart_rate.h"
 #include "external_control.h"
 #include "att_bridge.h"
@@ -70,12 +71,20 @@ static void status(void){
  ntpods_telemetry s;aacp_get_telemetry(&s);
  heart_rate_status hr=heart_rate_get_status(btstack_run_loop_get_time_ms());
  bd_addr_t local;gap_local_bd_addr(local);char local_text[18];snprintf(local_text,sizeof(local_text),"%s",bd_addr_to_str(local));
- external_control_printf("@NTPODS {\"event\":\"status\",\"protocol\":1,\"firmware\":\"ntpods-if820-0.1.0\",\"connected\":%s,\"aacp\":%s,\"mic\":%s,\"anc\":%d,\"left\":%d,\"right\":%d,\"case\":%d,\"hci_ready\":%s,\"playback\":%s,\"bt_streaming\":%s,\"bt_volume\":%d,\"audio_bridge\":%s,\"heart_rate_enabled\":%s,\"heart_rate\":%d,\"heart_rate_confidence\":%d,\"heart_rate_age_ms\":%d,\"heart_rate_state\":\"%s\",\"external_controls\":%s,\"mic_auto\":%s,\"mic_manual\":%s,\"peer_address\":\"%s\",\"local_address\":\"%s\",\"device_name\":\"AirPods\",\"att_ready\":%s,\"att_registered\":%s,\"att_incoming\":%u,\"att_error\":%u,\"control_drops\":%u}\n",
- get_a2dp_connected_flag()?"true":"false",aacp_session_ready()?"true":"false",aacp_mic_active()?"true":"false",s.anc,s.left,s.right,s.case_level,hci_ready?"true":"false",playback_active?"true":"false",check_is_streaming()?"true":"false",get_bt_confirmed_volume(),audio_bridge_alive()&&bridge_seen?"true":"false",
+ external_control_printf("@NTPODS {\"event\":\"status\",\"protocol\":1,\"firmware\":\"ntpods-if820-0.1.0\",\"connected\":%s,\"aacp\":%s,\"mic\":%s,\"anc\":%d,\"left\":%d,\"right\":%d,\"case\":%d,\"hci_ready\":%s,\"playback\":%s,\"bt_streaming\":%s,\"bt_volume\":%d,\"volume_sync\":\"%s\",\"volume_epoch\":%u,\"volume_seq\":%u,\"audio_bridge\":%s,\"heart_rate_enabled\":%s,\"heart_rate\":%d,\"heart_rate_confidence\":%d,\"heart_rate_age_ms\":%d,\"heart_rate_state\":\"%s\",\"external_controls\":%s,\"mic_auto\":%s,\"mic_manual\":%s,\"peer_address\":\"%s\",\"local_address\":\"%s\",\"device_name\":\"AirPods\",\"att_ready\":%s,\"att_registered\":%s,\"att_incoming\":%u,\"att_error\":%u,\"control_drops\":%u}\n",
+ get_a2dp_connected_flag()?"true":"false",aacp_session_ready()?"true":"false",aacp_mic_active()?"true":"false",s.anc,s.left,s.right,s.case_level,hci_ready?"true":"false",playback_active?"true":"false",check_is_streaming()?"true":"false",get_bt_confirmed_volume(),volume_sync_phase(),volume_sync_epoch(),volume_sync_sequence(),audio_bridge_alive()&&bridge_seen?"true":"false",
  hr.enabled?"true":"false",hr.bpm,hr.confidence,hr.age_ms,hr.state,
  external_control_enabled()?"true":"false",mic_automatic?"true":"false",mic_manual?"true":"false",bd_addr_to_str(*get_device_addr()),local_text,
  att_bridge_ready()?"true":"false",att_bridge_registered()?"true":"false",att_bridge_incoming(),att_bridge_error(),external_control_drops());
 }
+static bool set_volume_profile(uint8_t mode,uint32_t nonce){
+ uint8_t data[8]={1,mode,0,0};little_endian_store_32(data,4,nonce);return audio_bridge_send(7,data,sizeof(data));
+}
+static void volume_event(const char *origin,uint8_t volume,uint32_t epoch,uint32_t sequence,const char *phase,bool muted){
+ external_control_printf("@NTPODS {\"event\":\"volume\",\"origin\":\"%s\",\"volume\":%u,\"epoch\":%u,\"seq\":%u,\"sync\":\"%s\",\"muted\":%s}\n",origin,volume,epoch,sequence,phase,muted?"true":"false");
+ status();
+}
+static void volume_boundary(void){audio_bridge_discard_playback();audio_playback_gain_boundary();}
 static void ack(const char *command,bool ok,const char *error){char id[32]="";if(ack_has_id)snprintf(id,sizeof(id),",\"id\":%u",ack_id);external_control_printf("@NTPODS {\"event\":\"ack\",\"cmd\":\"%s\",\"ok\":%s,\"error\":\"%s\",\"channel\":\"%s\"%s}\n",command,ok?"true":"false",error?error:"",ack_channel,id);}
 static void update_microphone(void){bool want=mic_manual||(mic_automatic&&mic_active);if(want!=mic_desired){mic_desired=want;if(want)aacp_mic_start();else aacp_mic_stop();}}
 static void handle_command(const char *line){
@@ -85,6 +94,8 @@ static void handle_command(const char *line){
  ack_has_id=command.have_id;ack_id=command.id;
  switch(command.kind){
  case NTPODS_STATUS:status();break;
+ case NTPODS_VOLUME_SYNC:{bool ok=(command.enabled&&!command.have_volume?volume_sync_renew(btstack_run_loop_get_time_ms()):volume_sync_request(command.enabled,command.volume,btstack_run_loop_get_time_ms()));ack("volume_sync",ok,ok?"":"Volume owner unavailable or Bluetooth reconnect required");break;}
+ case NTPODS_VOLUME:{bool ok=volume_sync_set(command.volume,btstack_run_loop_get_time_ms());ack("volume",ok,ok?"":"Volume synchronization is unavailable");break;}
  case NTPODS_ANC: {bool ok=aacp_set_anc(command.mode);ack("anc",ok,ok?"":"AirPods control channel not ready");break;}
  case NTPODS_HEART_RATE:if(external_control_enabled()){ack("heart_rate",false,"Heart rate is owned by the NTPods app");break;}heart_rate_set_enabled(command.enabled);ack("heart_rate",true,"");status();break;
  case NTPODS_RAW_SEND:{ack_channel=command.att?"att":"aacp";bool ok=external_control_enabled()&&(command.att?att_bridge_send(command.data,command.size):aacp_send_control(command.data,command.size));ack("raw_send",ok,ok?"":"Control channel unavailable, packet exceeds MTU, or queue full");break;}
@@ -102,11 +113,13 @@ static void poll_main(btstack_timer_source_t *timer){
  heart_rate_poll(btstack_run_loop_get_time_ms());
  bridge_frame frame;for(unsigned i=0;i<64&&audio_bridge_pop(&frame);i++){
   bridge_seen=true;
-  if(frame.type==1){if(playback_active)audio_slot_push_samples((const int16_t*)frame.data,frame.size/4);}
+  if(frame.type==1){if(playback_active&&volume_sync_playback_allowed())audio_slot_push_samples((const int16_t*)frame.data,frame.size/4);}
   else if(frame.type==3){bool play=frame.data[0]!=0,mic=frame.data[1]!=0;playback_active=play;set_usb_streaming(play);if(mic!=mic_active){mic_active=mic;update_microphone();}status();}
+  else if(frame.type==8)volume_sync_profile_status(frame.data,frame.size,btstack_run_loop_get_time_ms());
   else if(frame.type==6 && (playback_active||mic_active)) printf("[USB] mic_underruns=%u playback_drops=%u uart_overruns=%u mic_drops=%u\n",little_endian_read_32(frame.data,0),little_endian_read_32(frame.data,4),little_endian_read_32(frame.data,8),little_endian_read_32(frame.data,12));
  }
  char line[NTPODS_COMMAND_MAX];bool have;unsigned handled=0;do{EnterCriticalSection(&input_lock);have=command_count!=0;if(have){strcpy(line,commands[command_head]);command_head=(command_head+1)%32;command_count--;}LeaveCriticalSection(&input_lock);if(have)handle_command(line);}while(have&&++handled<4);
+ volume_sync_poll(btstack_run_loop_get_time_ms());
  if(++status_ticks>=250){status_ticks=0;status();}
  if(host_hci_transport_failed()||(!controller_started && GetTickCount()-startup_time>20000)){
   external_control_printf("@NTPODS {\"event\":\"error\",\"error\":\"Bluetooth controller unavailable. Check the HCI port and dongle firmware.\"}\n");shutdown_requested=true;
@@ -180,6 +193,7 @@ int main(int argc,char **argv){
  const btstack_tlv_t *tlv_impl=btstack_tlv_windows_init_instance(&tlv,tlv_path);btstack_tlv_set_instance(tlv_impl,&tlv);hci_transport_config_uart_t config={HCI_TRANSPORT_CONFIG_UART,3000000,0,0,hci_device};snprintf(hci_device,sizeof(hci_device),"\\\\.\\%s",hci_port);
  const hci_transport_t *transport=hci_transport_h4_instance(btstack_uart_block_windows_instance());hci_init(transport,&config);hci_set_link_key_db(btstack_link_key_db_tlv_get_instance(tlv_impl,&tlv));hci_events.callback=hci_handler;hci_add_event_handler(&hci_events);gap_set_local_name("NTPods IF820");gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);gap_discoverable_control(0);gap_connectable_control(1);
  if(!external_control_start(external)){audio_bridge_close();timeEndPeriod(1);return 5;}
+ const volume_sync_ops volume_ops={bt_volume_send_remote,set_volume_profile,NULL,volume_event,volume_boundary};volume_sync_init(&volume_ops);
  heart_rate_init(aacp_send_control);audio_slot_queue_init();input_thread=CreateThread(NULL,0,read_commands,NULL,0,NULL);if(!input_thread){external_control_stop();audio_bridge_close();return 5;}startup_time=GetTickCount();btstack_run_loop_set_timer_handler(&main_timer,poll_main);btstack_run_loop_set_timer(&main_timer,4);btstack_run_loop_add_timer(&main_timer);btstack_main(0,NULL);btstack_run_loop_execute();
  audio_bridge_close();hci_close();btstack_tlv_windows_deinit(&tlv);external_control_stop();CancelSynchronousIo(input_thread);WaitForSingleObject(input_thread,1000);CloseHandle(input_thread);DeleteCriticalSection(&input_lock);timeEndPeriod(1);return 0;
 }

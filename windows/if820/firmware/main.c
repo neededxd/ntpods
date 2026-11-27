@@ -18,7 +18,7 @@ static volatile uint32_t hci_rx_total;
 static uint32_t hci_tx_total;
 static uint16_t hci_tx_read,hci_tx_len;
 static uint32_t hci_baud=3000000;
-static bool hci_open;
+static bool hci_open,pcm_open;
 static uint8_t radio_phase;
 static uint32_t boot_deadline;
 static bool boot_pending,state_pending=true;
@@ -26,9 +26,27 @@ static uint32_t frame_sequence,last_state;
 static uint8_t input[FRAME_MAX_PAYLOAD+12];
 static uint16_t input_count,input_target=12;
 static uint32_t input_last;
+// Opt-in is tied to this CDC session and a short host heartbeat lease. An old
+// standalone host never sends CONTROL, so it retains the existing USB gain.
+#define GAIN_LEASE_MS 2500u
+static bool gain_active,gain_status_pending=true;
+static uint32_t gain_refreshed,gain_nonce,last_gain_status;
 
 static uint32_t milliseconds(void) { return to_ms_since_boot(get_absolute_time()); }
 static bool elapsed(uint32_t now,uint32_t target) { return (int32_t)(now-target)>=0; }
+static void reset_gain_control(void) {
+    gain_active=false; gain_refreshed=0; gain_nonce=0;
+    audio_set_gain_bypass(false);
+    gain_status_pending=true;
+}
+static void receive_gain_control(const uint8_t *data,uint16_t len) {
+    if (!tud_cdc_n_connected(1) || len!=8 || data[0]!=1 || data[1]>1 || data[2]!=0 || data[3]!=0) return;
+    gain_active=data[1]!=0;
+    gain_nonce=(uint32_t)data[4]|((uint32_t)data[5]<<8)|((uint32_t)data[6]<<16)|((uint32_t)data[7]<<24);
+    if (gain_active) gain_refreshed=milliseconds();
+    audio_set_gain_bypass(gain_active);
+    gain_status_pending=true;
+}
 static void uart_rx_irq(void) {
     while (uart_is_readable(HCI_UART)) {
         uint8_t value=(uint8_t)uart_getc(HCI_UART);
@@ -71,7 +89,12 @@ static void set_hci_open(bool open) {
 void tud_cdc_line_state_cb(uint8_t itf,bool dtr,bool rts) {
     (void)rts;
     if (itf==0 && hci_open!=dtr) { hci_open=dtr; set_hci_open(dtr); }
-    if (itf==1) { input_count=0; input_target=12; audio_reset(); state_pending=true; }
+    if (itf==1 && pcm_open!=dtr) {
+        pcm_open=dtr;
+        input_count=0; input_target=12; reset_gain_control(); audio_reset(); state_pending=true;
+        // Neither partial commands nor old status/PCM may cross CDC sessions.
+        tud_cdc_n_read_flush(1); tud_cdc_n_write_clear(1);
+    }
 }
 void tud_cdc_line_coding_cb(uint8_t itf,const cdc_line_coding_t *coding) {
     if (itf==0 && coding->bit_rate>=9600 && coding->bit_rate<=3000000) {
@@ -82,7 +105,8 @@ void tud_cdc_line_coding_cb(uint8_t itf,const cdc_line_coding_t *coding) {
     if (itf==1 && coding->bit_rate==1200) { boot_pending=true; boot_deadline=milliseconds()+150; }
 }
 void tud_umount_cb(void) {
-    hci_open=false; set_hci_open(false); audio_reset();
+    hci_open=false; pcm_open=false; set_hci_open(false); reset_gain_control(); audio_reset();
+    input_count=0; input_target=12; state_pending=true;
 }
 void bridge_state_changed(void) { state_pending=true; }
 bool bridge_send(uint8_t type,const void *payload,uint16_t len) {
@@ -99,9 +123,13 @@ static void receive_frame(void) {
     if (input[5]!=0) return;
     if (input[4]==FRAME_MIC && (len&1)==0) audio_receive_mic(input+12,len);
     if (input[4]==FRAME_GET_STATE && len==0) state_pending=true;
+    if (input[4]==FRAME_GAIN_CONTROL) receive_gain_control(input+12,len);
 }
 static void pcm_poll(void) {
     uint32_t now=milliseconds();
+    if (gain_active && (uint32_t)(now-gain_refreshed)>=GAIN_LEASE_MS) {
+        gain_active=false; audio_set_gain_bypass(false); gain_status_pending=true;
+    }
     // Recover if a host exits part-way through a packet.
     if (input_count && elapsed(now,input_last+1000)) { input_count=0; input_target=12; }
     unsigned budget=4096;
@@ -128,6 +156,16 @@ static void pcm_poll(void) {
         if (input_count==input_target) { receive_frame(); input_count=0; input_target=12; }
         }
     }
+    // Send the mode boundary before any PCM produced in that mode. A full CDC
+    // FIFO leaves this pending; rapid controls coalesce to the newest nonce.
+    if (elapsed(now,last_gain_status+1000)) gain_status_pending=true;
+    if (gain_status_pending) {
+        uint8_t state[8]={1,gain_active?1:0,1,0};
+        for (unsigned i=0;i<4;i++) state[4+i]=(uint8_t)(gain_nonce>>(8*i));
+        if (bridge_send(FRAME_GAIN_STATUS,state,sizeof(state))) {
+            gain_status_pending=false; last_gain_status=now;
+        }
+    }
     if (elapsed(now,last_state+1000)) state_pending=true;
     if (state_pending) {
         uint8_t state[4]; audio_state(state);
@@ -139,7 +177,7 @@ static void pcm_poll(void) {
             bridge_send(FRAME_STATS,stats,sizeof(stats));
         }
     }
-    audio_send_pending();
+    if (!gain_status_pending) audio_send_pending();
     tud_cdc_n_write_flush(1);
 }
 static void hci_poll(void) {

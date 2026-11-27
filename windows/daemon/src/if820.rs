@@ -1,6 +1,6 @@
 //! User-mode transport to the IF820 audio companion. The child alone owns USB,
 //! Bluetooth pairing, AACP initialization and audio; this module carries controls.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -96,6 +96,7 @@ struct Shared {
     aacp: Mutex<mpsc::Receiver<Vec<u8>>>,
     att: Mutex<mpsc::Receiver<Vec<u8>>>,
     status: Mutex<HostStatus>,
+    volume_events: Mutex<VecDeque<crate::if820_volume::VolumeEvent>>,
     alive: AtomicBool,
     failure: Mutex<String>,
     next_id: AtomicU32,
@@ -111,6 +112,14 @@ fn route_event(read: &Shared, v: Value, aacp_tx: &mpsc::SyncSender<Vec<u8>>, att
     match v["event"].as_str() {
         Some("status") => *read.status.lock().unwrap()=HostStatus{value:v,received:Instant::now()},
         Some("ack") => {let _=ack_tx.try_send(v);},
+        Some("volume") => if let Some(event) = crate::if820_volume::VolumeEvent::parse(&v) {
+            let mut queue = read.volume_events.lock().unwrap();
+            if queue.len() >= 128 {
+                *read.failure.lock().unwrap() = "IF820 volume receive queue overflow".into();
+                return false;
+            }
+            queue.push_back(event);
+        },
         Some("error") => *read.failure.lock().unwrap()=v["error"].as_str().unwrap_or("IF820 error").to_owned(),
         Some("packet") => if let Some(bytes)=decode_hex(v["data"].as_str().unwrap_or("")) {
             let tx=match v["channel"].as_str(){Some("aacp")=>aacp_tx,Some("att")=>att_tx,_=>return true};
@@ -149,7 +158,7 @@ impl Session {
         let (att_tx,att_rx) = mpsc::sync_channel(64);
         let (ack_tx,ack_rx) = mpsc::sync_channel(32);
         let shared = Arc::new(Shared { input: Mutex::new(input), transaction: Mutex::new(()), ack: Mutex::new(ack_rx), aacp: Mutex::new(aacp_rx), att: Mutex::new(att_rx),
-            status: Mutex::new(HostStatus { value: json!({}), received: Instant::now() }), alive: AtomicBool::new(true), failure: Mutex::new(String::new()), next_id: AtomicU32::new(1) });
+            status: Mutex::new(HostStatus { value: json!({}), received: Instant::now() }), volume_events: Mutex::new(VecDeque::new()), alive: AtomicBool::new(true), failure: Mutex::new(String::new()), next_id: AtomicU32::new(1) });
         let read = shared.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(output);
@@ -162,8 +171,8 @@ impl Session {
                 if v["event"] == "status" {
                     // Record transport transitions only: no addresses, sensor
                     // values, raw packets or audio enter this diagnostic line.
-                    let status = format!("IF820: radio={} connected={} aacp={} usb_playback={} bt_streaming={} bt_volume={} mic={} usb_audio={} control_drops={}",
-                        v["hci_ready"], v["connected"], v["aacp"], v["playback"], v["bt_streaming"], v["bt_volume"], v["mic"], v["audio_bridge"], v["control_drops"]);
+                    let status = format!("IF820: radio={} connected={} aacp={} usb_playback={} bt_streaming={} bt_volume={} volume_sync={} mic={} usb_audio={} control_drops={}",
+                        v["hci_ready"], v["connected"], v["aacp"], v["playback"], v["bt_streaming"], v["bt_volume"], v["volume_sync"], v["mic"], v["audio_bridge"], v["control_drops"]);
                     if status != last_status { crate::log(&status); last_status = status; }
                 } else if v["event"] == "error" {
                     crate::log(&format!("IF820 companion error: {}", v["error"].as_str().unwrap_or("unspecified")));
@@ -218,6 +227,9 @@ impl Session {
     pub fn alive(&self) -> bool { self.shared.alive.load(Ordering::Relaxed) }
     pub fn failure(&self) -> String { let s=self.shared.failure.lock().unwrap(); if s.is_empty() { "IF820 disconnected".into() } else { s.clone() } }
     pub fn snapshot(&self) -> HostStatus { self.shared.status.lock().unwrap().clone() }
+    pub fn take_volume_events(&self) -> Vec<crate::if820_volume::VolumeEvent> {
+        self.shared.volume_events.lock().unwrap().drain(..).collect()
+    }
     pub fn status(&self) -> io::Result<u32> {
         let s=self.snapshot(); if !self.alive() || s.received.elapsed()>Duration::from_secs(5) { return Err(error(self.failure())); }
         if s.value["control_drops"].as_u64().unwrap_or(0)>0 {return Err(error("IF820 control output overflow"));}
@@ -265,7 +277,7 @@ pub fn address(v: &Value, key: &str) -> Option<u64> {
     }
     #[test] fn early_packets_are_buffered_and_channels_are_separate() {
         let (at,ar)=mpsc::sync_channel(2);let (tt,tr)=mpsc::sync_channel(2);let (kt,kr)=mpsc::sync_channel(2);
-        let shared=Shared{input:Mutex::new(None),transaction:Mutex::new(()),ack:Mutex::new(kr),aacp:Mutex::new(ar),att:Mutex::new(tr),status:Mutex::new(HostStatus{value:json!({}),received:Instant::now()}),alive:AtomicBool::new(true),failure:Mutex::new(String::new()),next_id:AtomicU32::new(1)};
+        let shared=Shared{input:Mutex::new(None),transaction:Mutex::new(()),ack:Mutex::new(kr),aacp:Mutex::new(ar),att:Mutex::new(tr),status:Mutex::new(HostStatus{value:json!({}),received:Instant::now()}),volume_events:Mutex::new(VecDeque::new()),alive:AtomicBool::new(true),failure:Mutex::new(String::new()),next_id:AtomicU32::new(1)};
         assert!(route_event(&shared,json!({"event":"packet","channel":"aacp","data":"0400040004"}),&at,&tt,&kt));
         assert!(route_event(&shared,json!({"event":"packet","channel":"att","data":"0b1234"}),&at,&tt,&kt));
         assert!(route_event(&shared,json!({"event":"status","aacp":true}),&at,&tt,&kt));

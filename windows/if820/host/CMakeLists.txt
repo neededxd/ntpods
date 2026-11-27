@@ -25,7 +25,7 @@ add_library(ldac STATIC "${USBPODS_ROOT}/3rd-party/ldacBT/libldac/src/ldaclib.c"
 target_include_directories(ldac PUBLIC "${USBPODS_ROOT}/3rd-party/ldacBT/libldac/inc")
 target_include_directories(ldac PRIVATE compat)
 target_compile_options(ldac PRIVATE /FI${CMAKE_CURRENT_LIST_DIR}/compat/compiler.h)
-add_executable(NTPods-IF820 src/main.c src/audio_bridge.c src/compat.c src/if820_chipset.c src/ntpods_protocol.c src/heart_rate.c src/external_control.c src/att_bridge.c src/btstack/btstack_avdtp_source.c src/btstack/btstack_hci.c src/btstack/btstack_aacp.c src/btstack/aacp_mic_dec.c)
+add_executable(NTPods-IF820 src/main.c src/audio_bridge.c src/compat.c src/if820_chipset.c src/ntpods_protocol.c src/volume_sync.c src/heart_rate.c src/external_control.c src/att_bridge.c src/btstack/btstack_avdtp_source.c src/btstack/btstack_hci.c src/btstack/btstack_aacp.c src/btstack/aacp_mic_dec.c)
 target_include_directories(NTPods-IF820 PRIVATE src compat)
 target_link_libraries(NTPods-IF820 PRIVATE btstack fdk-aac ldac winmm)
 target_compile_definitions(btstack PUBLIC _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)

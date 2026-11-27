@@ -31,12 +31,15 @@ static void parser_feed(frame_parser *p,const uint8_t *data,unsigned count,void(
   bridge_frame frame;frame.type=p->data[4];frame.flags=p->data[5];frame.size=length;frame.sequence=read32(p->data+8);memcpy(frame.data,p->data+12,length);p->used=0;received(&frame);
  }
 }
+static bool valid_received_frame(const bridge_frame *f){
+ if(f->flags)return false;
+ return (f->type==1 && f->size && !(f->size%4))
+     || (f->type==3 && f->size==4 && read16(f->data+2)==1)
+     || (f->type==8 && f->size==8 && f->data[0]==1 && f->data[1]<=1 && f->data[2]==1 && !f->data[3])
+     || (f->type==6 && f->size>=16 && f->size<=64 && !(f->size%4));
+}
 static void receive_frame(const bridge_frame *f){
- if(f->flags)return;
- if((f->type==1 && f->size && !(f->size%4))||(f->type==3 && f->size==4 && read16(f->data+2)==1)
-    ||(f->type==6 && f->size>=16 && f->size<=64 && !(f->size%4))){
-  EnterCriticalSection(&lock);queue_push(&rx,f);LeaveCriticalSection(&lock);
- }
+ if(valid_received_frame(f)){EnterCriticalSection(&lock);queue_push(&rx,f);LeaveCriticalSection(&lock);}
 }
 // Read and write MUST be overlapped on this shared COM handle. Synchronous
 // handles serialize operations, allowing mic writes to starve USB playback.
@@ -111,7 +114,17 @@ void audio_bridge_close(void){
 bool audio_bridge_pop(bridge_frame *f){if(!initialized)return false;EnterCriticalSection(&lock);bool ok=queue_pop(&rx,f);LeaveCriticalSection(&lock);return ok;}
 bool audio_bridge_send(uint8_t type,const void *data,uint16_t size){if(!initialized||size>NTPODS_FRAME_MAX||!audio_bridge_alive())return false;bridge_frame f;f.type=type;f.flags=0;f.size=size;if(size)memcpy(f.data,data,size);EnterCriticalSection(&lock);f.sequence=next_sequence++;queue_push(&tx,&f);LeaveCriticalSection(&lock);SetEvent(output_event);return true;}
 bool audio_bridge_alive(void){return InterlockedCompareExchange(&running,0,0)!=0;}
-void audio_bridge_reset_mic(void){if(!initialized)return;EnterCriticalSection(&lock);tx.head=tx.count=0;LeaveCriticalSection(&lock);}
+// Keep queued profile controls when discarding microphone PCM.
+static void queue_drop_type(frame_queue *q,uint8_t type){
+ unsigned keep=0,count=q->count;
+ for(unsigned i=0;i<count;i++){
+  unsigned from=(q->head+i)%QUEUE_CAPACITY;
+  if(q->frames[from].type!=type){unsigned to=(q->head+keep++)%QUEUE_CAPACITY;if(to!=from)q->frames[to]=q->frames[from];}
+ }
+ q->count=keep;
+}
+void audio_bridge_reset_mic(void){if(!initialized)return;EnterCriticalSection(&lock);queue_drop_type(&tx,2);LeaveCriticalSection(&lock);}
+void audio_bridge_discard_playback(void){if(!initialized)return;EnterCriticalSection(&lock);queue_drop_type(&rx,1);LeaveCriticalSection(&lock);}
 static unsigned test_frames;
 static void test_receive(const bridge_frame *f){assert(f->type==3);assert(f->size==4);assert(f->data[2]==1);test_frames++;}
 int audio_bridge_self_test(void){
@@ -119,5 +132,13 @@ int audio_bridge_self_test(void){
  for(unsigned split=0;split<=sizeof(valid);split++){p.used=0;parser_feed(&p,valid,split,test_receive);parser_feed(&p,valid+split,sizeof(valid)-split,test_receive);}assert(test_frames==sizeof(valid)+1);
  uint8_t bad[]={0xFF,0x00,'N','T','P','D',1,0,0xFF,0xFF,0,0,0,0};p.used=0;parser_feed(&p,bad,sizeof(bad),test_receive);parser_feed(&p,valid,sizeof(valid),test_receive);assert(test_frames==sizeof(valid)+2);
  frame_queue q={0};bridge_frame f={0};for(unsigned i=0;i<QUEUE_CAPACITY+3;i++){f.sequence=i;queue_push(&q,&f);}assert(q.count==QUEUE_CAPACITY);assert(queue_pop(&q,&f)&&f.sequence==3);
- puts("Audio bridge parser and bounded queues: PASS");return 0;
+ // Filtering a wrapped queue preserves profile controls and status order.
+ memset(&q,0,sizeof(q));q.head=QUEUE_CAPACITY-2;
+ for(unsigned i=0;i<6;i++){f.type=(i%2)?7:2;f.sequence=i;queue_push(&q,&f);}
+ queue_drop_type(&q,2);assert(q.count==3);
+ for(unsigned i=1;i<6;i+=2)assert(queue_pop(&q,&f)&&f.type==7&&f.sequence==i);
+ memset(&f,0,sizeof(f));f.type=8;f.size=8;f.data[0]=f.data[2]=1;assert(valid_received_frame(&f));
+ f.data[1]=1;assert(valid_received_frame(&f));f.data[1]=2;assert(!valid_received_frame(&f));
+ f.data[1]=0;f.data[2]=0;assert(!valid_received_frame(&f));f.data[2]=1;f.size=7;assert(!valid_received_frame(&f));
+ puts("Audio bridge parser, profile status and bounded queues: PASS");return 0;
 }

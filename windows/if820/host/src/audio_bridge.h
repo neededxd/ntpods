@@ -10,5 +10,6 @@ bool audio_bridge_pop(bridge_frame *frame);
 bool audio_bridge_send(uint8_t type, const void *data, uint16_t size);
 bool audio_bridge_alive(void);
 void audio_bridge_reset_mic(void);
+void audio_bridge_discard_playback(void);
 int audio_bridge_self_test(void);
 #endif

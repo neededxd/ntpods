@@ -48,6 +48,8 @@ public sealed class Snapshot
     [JsonPropertyName("adaptive_volume")] public bool AdaptiveVolume { get; set; }
     [JsonPropertyName("allow_off")] public bool AllowOff { get; set; }
     [JsonPropertyName("volume")] public byte Volume { get; set; }
+    [JsonPropertyName("hardware_volume")] public byte? HardwareVolume { get; set; }
+    [JsonPropertyName("hardware_volume_sync")] public string HardwareVolumeSync { get; set; } = "";
     [JsonPropertyName("muted")] public bool Muted { get; set; }
     [JsonPropertyName("heart_rate")] public ushort? HeartRate { get; set; }
     // Nullable keeps an older Windows daemon compatible: it did not report intent.

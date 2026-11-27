@@ -12,5 +12,5 @@ target_link_libraries(ntpods_if820_bridge pico_stdlib pico_unique_id hardware_ua
 pico_enable_stdio_uart(ntpods_if820_bridge 0)
 pico_enable_stdio_usb(ntpods_if820_bridge 0)
 pico_set_program_name(ntpods_if820_bridge "NTPods IF820 Bridge")
-pico_set_program_version(ntpods_if820_bridge "0.1.0")
+pico_set_program_version(ntpods_if820_bridge "0.2.0")
 pico_add_extra_outputs(ntpods_if820_bridge)

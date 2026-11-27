@@ -13,4 +13,8 @@ if not exist "build-tests" mkdir "build-tests"
 cl /nologo /W4 /WX /std:c11 /Od /RTC1 /Zi /Itests\firmware_stubs /Fe:build-tests\firmware-frames.exe /Fo:build-tests\ /Fd:build-tests\firmware-frames.pdb tests\test_firmware_frames.c
 if errorlevel 1 exit /b 1
 build-tests\firmware-frames.exe
+if errorlevel 1 exit /b 1
+cl /nologo /W4 /WX /std:c11 /Od /RTC1 /Zi /Itests\firmware_stubs /Fe:build-tests\firmware-audio-gain.exe /Fo:build-tests\ /Fd:build-tests\firmware-audio-gain.pdb tests\test_firmware_audio_gain.c
+if errorlevel 1 exit /b 1
+build-tests\firmware-audio-gain.exe
 exit /b %errorlevel%

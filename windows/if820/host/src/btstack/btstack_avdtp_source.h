@@ -30,6 +30,8 @@ void set_bt_volume(int16_t);
 uint8_t get_bt_volume();
 // Last peer-confirmed AVRCP value (0..127), or -1 while unknown/disconnected.
 int get_bt_confirmed_volume(void);
+uint8_t bt_volume_send_remote(uint8_t value);
+void audio_playback_gain_boundary(void);
 
 bool get_bt_mute();
 

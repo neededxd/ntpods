@@ -54,4 +54,25 @@ bool tud_cdc_n_write_clear(uint8_t itf);
 uint32_t tud_cdc_n_write_available(uint8_t itf);
 uint32_t tud_cdc_n_write(uint8_t itf,const void *buffer,uint32_t len);
 uint32_t tud_cdc_n_write_flush(uint8_t itf);
+// Only the UAC2 fields used by audio.c; layout matches the eight-byte requests.
+typedef struct { uint8_t bmRequestType,bRequest; uint16_t wValue,wIndex,wLength; } tusb_control_request_t;
+typedef struct { uint8_t bmRequestType,bRequest,bChannelNumber,bControlSelector,bInterface,bEntityID; uint16_t wLength; } audio_control_request_t;
+typedef struct { uint8_t bCur; } audio_control_cur_1_t;
+typedef struct { int16_t bCur; } audio_control_cur_2_t;
+typedef struct { int32_t bCur; } audio_control_cur_4_t;
+#define audio_control_range_2_n_t(n) struct { uint16_t wNumSubRanges; struct { int16_t bMin,bMax,bRes; } subrange[n]; }
+#define audio_control_range_4_n_t(n) struct { uint16_t wNumSubRanges; struct { int32_t bMin,bMax,bRes; } subrange[n]; }
+#define AUDIO_CS_CTRL_SAM_FREQ 1
+#define AUDIO_CS_CTRL_CLK_VALID 2
+#define AUDIO_CS_REQ_CUR 1
+#define AUDIO_CS_REQ_RANGE 2
+#define AUDIO_FU_CTRL_MUTE 1
+#define AUDIO_FU_CTRL_VOLUME 2
+#define tu_le16toh(value) (value)
+#define tu_le32toh(value) (value)
+#define tu_htole16(value) (value)
+#define tu_htole32(value) (value)
+uint16_t tud_audio_read(void *data,uint16_t len);
+uint16_t tud_audio_write(const void *data,uint16_t len);
+bool tud_audio_buffer_and_schedule_control_xfer(uint8_t port,const tusb_control_request_t *req,const void *data,uint16_t len);
 #endif

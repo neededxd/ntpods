@@ -12,6 +12,11 @@ static uint32_t simulated_ms=10000;
 static uint8_t received[FRAME_MAX_PAYLOAD];
 static uint16_t received_length;
 static unsigned received_count;
+static bool pcm_connected=true,bypass_applied;
+static uint32_t write_room;
+static uint8_t outgoing[8192];
+static size_t outgoing_count;
+static unsigned playback_sends,gain_transitions;
 
 absolute_time_t get_absolute_time(void) { return simulated_ms; }
 uint32_t to_ms_since_boot(absolute_time_t value) { return (uint32_t)value; }
@@ -45,7 +50,7 @@ void reset_usb_boot(uint32_t mask,uint32_t disable) { (void)mask;(void)disable; 
 void tight_loop_contents(void) {}
 bool tusb_init(void) { return true; }
 void tud_task(void) {}
-bool tud_cdc_n_connected(uint8_t itf) { return itf==1; }
+bool tud_cdc_n_connected(uint8_t itf) { return itf==1 && pcm_connected; }
 uint32_t tud_cdc_n_available(uint8_t itf) { return itf==1?(uint32_t)(incoming_count-incoming_read):0; }
 uint32_t tud_cdc_n_read(uint8_t itf,void *buffer,uint32_t len) {
     if (itf!=1) return 0;
@@ -54,14 +59,18 @@ uint32_t tud_cdc_n_read(uint8_t itf,void *buffer,uint32_t len) {
     memcpy(buffer,incoming+incoming_read,n);incoming_read+=n;return n;
 }
 void tud_cdc_n_read_flush(uint8_t itf) { if (itf==1) incoming_read=incoming_count; }
-bool tud_cdc_n_write_clear(uint8_t itf) { (void)itf;return true; }
-uint32_t tud_cdc_n_write_available(uint8_t itf) { (void)itf;return 0; }
-uint32_t tud_cdc_n_write(uint8_t itf,const void *buffer,uint32_t len) { (void)itf;(void)buffer;return len; }
+bool tud_cdc_n_write_clear(uint8_t itf) { if(itf==1) outgoing_count=0;return true; }
+uint32_t tud_cdc_n_write_available(uint8_t itf) { (void)itf;return write_room; }
+uint32_t tud_cdc_n_write(uint8_t itf,const void *buffer,uint32_t len) {
+    assert(itf==1 && len<=write_room && outgoing_count+len<=sizeof(outgoing));
+    memcpy(outgoing+outgoing_count,buffer,len);outgoing_count+=len;write_room-=len;return len;
+}
 uint32_t tud_cdc_n_write_flush(uint8_t itf) { (void)itf;return 0; }
 void audio_reset(void) {}
+void audio_set_gain_bypass(bool enabled) { if(bypass_applied!=enabled)gain_transitions++;bypass_applied=enabled; }
 void audio_state(uint8_t state[4]) { memset(state,0,4); }
 void audio_stats(uint32_t *under,uint32_t *pd,uint32_t *md) { *under=*pd=*md=0; }
-void audio_send_pending(void) {}
+void audio_send_pending(void) { playback_sends++; }
 void audio_receive_mic(const uint8_t *data,uint16_t len) {
     assert(len<=FRAME_MAX_PAYLOAD && (len&1)==0);
     memcpy(received,data,len);received_length=len;received_count++;
@@ -83,8 +92,59 @@ static void header(uint8_t *buffer,uint8_t type,uint16_t len) {
     memset(buffer,0,12);memcpy(buffer,"NTPD",4);buffer[4]=type;
     buffer[6]=(uint8_t)len;buffer[7]=(uint8_t)(len>>8);
 }
+static void gain_command(uint8_t frame[20],uint8_t mode,uint32_t nonce) {
+    header(frame,FRAME_GAIN_CONTROL,8);frame[12]=1;frame[13]=mode;frame[14]=frame[15]=0;
+    for(unsigned i=0;i<4;i++)frame[16+i]=(uint8_t)(nonce>>(8*i));
+}
+static void test_gain_control(void) {
+    uint8_t frame[21];
+    clear_parser();reset_gain_control();
+    assert(!gain_active && !bypass_applied);
+    write_room=0;gain_command(frame,1,0x12345678);feed(frame,20);
+    assert(gain_active && bypass_applied && gain_status_pending && gain_nonce==0x12345678);
+    uint32_t refreshed=gain_refreshed;
+    unsigned attempts=playback_sends,transitions=gain_transitions;
+    pcm_poll();assert(gain_status_pending && playback_sends==attempts);
+    write_room=20;outgoing_count=0;pcm_poll();
+    const uint8_t expected[]={1,1,1,0,0x78,0x56,0x34,0x12};
+    assert(!gain_status_pending && outgoing_count==20 && outgoing[4]==FRAME_GAIN_STATUS);
+    assert(memcmp(outgoing+12,expected,8)==0 && playback_sends==attempts+1);
+    // Heartbeats renew the lease without flushing PCM or toggling gain.
+    simulated_ms+=1000;gain_command(frame,1,77);feed(frame,20);
+    assert(gain_refreshed==simulated_ms && gain_refreshed!=refreshed && gain_transitions==transitions);
+    refreshed=gain_refreshed;
+    simulated_ms+=1000;
+    // Every payload field and the exact length are validated before renewal.
+    for(unsigned field=0;field<4;field++) {
+        gain_command(frame,1,88);frame[12+field]=field<2?2:1;feed(frame,20);
+        assert(gain_refreshed==refreshed && gain_nonce==77);
+    }
+    gain_command(frame,1,88);frame[6]=7;feed(frame,19);
+    gain_command(frame,1,88);frame[6]=9;frame[20]=0;feed(frame,21);
+    assert(gain_refreshed==refreshed && gain_nonce==77);
+    simulated_ms=refreshed+2499;pcm_poll();assert(gain_active);
+    simulated_ms++;pcm_poll();assert(!gain_active && !bypass_applied && gain_status_pending);
+    write_room=20;outgoing_count=0;pcm_poll();assert(outgoing[13]==0 && outgoing[16]==77);
+    // Periodic capability/status is emitted even for legacy hosts.
+    simulated_ms+=1000;write_room=20;outgoing_count=0;pcm_poll();assert(outgoing_count==20 && outgoing[14]==1);
+    simulated_ms=UINT32_MAX-100;gain_command(frame,1,99);feed(frame,20);
+    simulated_ms+=2499;pcm_poll();assert(gain_active);
+    simulated_ms++;pcm_poll();assert(!gain_active);
+    gain_command(frame,1,100);feed(frame,20);assert(gain_active);
+    gain_command(frame,0,101);feed(frame,20);assert(!gain_active && gain_nonce==101);
+    // CDC session boundaries and USB unmount always return to legacy gain.
+    pcm_open=false;tud_cdc_line_state_cb(1,true,false);
+    gain_command(frame,1,102);feed(frame,20);assert(gain_active);
+    tud_cdc_line_state_cb(1,true,true);assert(gain_active); // RTS alone is not a new session.
+    tud_cdc_line_state_cb(1,false,false);assert(!gain_active && gain_nonce==0);
+    pcm_connected=false;gain_command(frame,1,103);feed(frame,20);assert(!gain_active);
+    pcm_connected=true;tud_cdc_line_state_cb(1,true,false);
+    gain_command(frame,1,104);feed(frame,20);tud_umount_cb();assert(!gain_active && !bypass_applied);
+    write_room=0;
+}
 
 int main(void) {
+    test_gain_control();
     uint8_t frame[FRAME_MAX_PAYLOAD+12];
     header(frame,FRAME_MIC,4);frame[12]=1;frame[13]=2;frame[14]=3;frame[15]=4;
     clear_parser();

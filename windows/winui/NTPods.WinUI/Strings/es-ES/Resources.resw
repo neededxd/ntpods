@@ -79,6 +79,12 @@
   <data name="BatteryCaseLabel.Text" xml:space="preserve"><value>Estuche</value></data>
 
   <!-- ===== VolumeCard ===== -->
+  <data name="HardwareVolume_Title" xml:space="preserve"><value>Volumen del hardware de los AirPods</value></data>
+  <data name="HardwareVolume_Synchronized" xml:space="preserve"><value>Sincronizado con Windows</value></data>
+  <data name="HardwareVolume_Separate" xml:space="preserve"><value>Independiente del volumen de Windows</value></data>
+  <data name="HardwareVolume_Synchronizing" xml:space="preserve"><value>Sincronizando…</value></data>
+  <data name="HardwareVolume_SyncUnavailable" xml:space="preserve"><value>Sincronización no disponible</value></data>
+  <data name="HardwareVolume_Unavailable" xml:space="preserve"><value>No disponible</value></data>
   <data name="VolumeTitle.Text" xml:space="preserve"><value>Volumen</value></data>
   <data name="MuteToggle.Content" xml:space="preserve"><value>Silenciar</value></data>
   <data name="Toggle_On" xml:space="preserve"><value>Activado</value></data>

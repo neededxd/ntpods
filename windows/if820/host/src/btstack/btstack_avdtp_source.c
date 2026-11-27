@@ -53,7 +53,7 @@
 #include "btstack_aacp.h"
 #include "../att_bridge.h"
 #include "../stream_recovery.h"
-#include "../volume_startup.h"
+#include "../volume_sync.h"
 #include "classic/device_id_server.h"
 
 #include "../pico_w_led.h"
@@ -568,6 +568,18 @@ void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t sl
 
 void audio_slot_queue_configure(uint16_t samples_per_slot) {
     audio_slot_queue_configure_with_count(samples_per_slot, active_slot_count);
+}
+
+// The serial profile ACK separates PCM from the old and new gain modes.
+// Drop local buffered audio at this boundary; never reset RTP sequence/clock.
+void audio_playback_gain_boundary(void){
+    audio_slot_queue_configure(slot_frame_int16/2);
+    media_tracker.samples_ready=0;
+    media_tracker.codec_num_frames=0;
+    media_tracker.codec_storage_count=0;
+    media_tracker.codec_ready_to_send=0;
+    media_send_retry=false;
+    playback_priming=true;
 }
 
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
@@ -1974,31 +1986,13 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
     }
 }
 
-static void cancel_initial_volume(void);
-
-void increase_vol_by_key(){
-    cancel_initial_volume();
-    if (media_tracker.volume > 117){
-         media_tracker.volume = 127;
-    } else {
-                media_tracker.volume += 10;
-    }
-    printf(" - volume up (via set absolute volume) %d%% (%d)\n",  media_tracker.volume * 100 / 127,  media_tracker.volume);
-    avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, media_tracker.volume);
+void increase_vol_by_key(void){
+    unsigned value=volume_sync_desired()+10u;
+    volume_sync_local_set((uint8_t)(value>127?127:value),btstack_run_loop_get_time_ms());
 }
-
-
-void decrease_vol_by_key(){
-    cancel_initial_volume();
-
-    if (media_tracker.volume < 10){
-        media_tracker.volume = 0;
-    } else {
-        media_tracker.volume -= 10;
-    }
-    printf(" - volume down (via set absolute volume) %d%% (%d)\n",  media_tracker.volume * 100 / 127,  media_tracker.volume);
-    avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, media_tracker.volume);
-    
+void decrease_vol_by_key(void){
+    unsigned value=volume_sync_desired();
+    volume_sync_local_set((uint8_t)(value<10?0:value-10),btstack_run_loop_get_time_ms());
 }
 
 #ifdef HAVE_BTSTACK_STDIN
@@ -2029,10 +2023,8 @@ static void show_usage(void){
 
 
 void set_bt_volume(int16_t val){
-    cancel_initial_volume();
-    media_tracker.volume = (val*2 + 100) * 127 / 100;
-    avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, media_tracker.volume);
-    //printf("(via set usb volume) %d%% (%d)\n",  media_tracker.volume * 100 / 127,  media_tracker.volume);
+    int value=(val*2+100)*127/100;
+    volume_sync_local_set((uint8_t)(value<0?0:value>127?127:value),btstack_run_loop_get_time_ms());
 }
 
 static void stdin_process(char cmd){
@@ -2171,26 +2163,8 @@ static void stdin_process(char cmd){
             status = set_ldac_configuration();
             break;
 
-        case 'v':
-            cancel_initial_volume();
-            if (media_tracker.volume > 117){
-                media_tracker.volume = 127;
-            } else {
-                media_tracker.volume += 10;
-            }
-            printf(" - volume up (via set absolute volume) %d%% (%d)\n",  media_tracker.volume * 100 / 127,  media_tracker.volume);
-            status = avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, media_tracker.volume);
-            break;
-        case 'V':
-            cancel_initial_volume();
-            if (media_tracker.volume < 10){
-                media_tracker.volume = 0;
-            } else {
-                media_tracker.volume -= 10;
-            }
-            printf(" - volume down (via set absolute volume) %d%% (%d)\n",  media_tracker.volume * 100 / 127,  media_tracker.volume);
-            status = avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, media_tracker.volume);
-            break;
+        case 'v': increase_vol_by_key(); break;
+        case 'V': decrease_vol_by_key(); break;
 
         case 'p':
             a2dp_demo_send_media_packet();
@@ -2633,41 +2607,11 @@ void start_led_blink(){
 }
 
 static bool _bt_sink_volume_changed = false;
-bool is_muted = false;
-static volume_startup_t volume_startup = { .confirmed = -1 };
-static btstack_timer_source_t volume_startup_timer;
-static void cancel_initial_volume(void) {
-    volume_startup_finish(&volume_startup);
-    btstack_run_loop_remove_timer(&volume_startup_timer);
+uint8_t bt_volume_send_remote(uint8_t value){
+    if(!media_tracker.avrcp_cid)return ERROR_CODE_COMMAND_DISALLOWED;
+    return avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid,value);
 }
-
-static void volume_startup_handler(btstack_timer_source_t *timer) {
-    if (!media_tracker.avrcp_cid) return;
-    if (is_muted) { volume_startup_finish(&volume_startup); return; }
-    if (volume_startup.awaiting) {
-        volume_startup_finish(&volume_startup);
-        printf("AVRCP: initial volume response timed out; not retrying\n");
-        return;
-    }
-    if (!volume_startup_begin(&volume_startup)) return;
-    // USB already applies the user's Windows volume to PCM. Keep the remote
-    // scale at unity initially instead of applying a second hidden 50% level.
-    uint8_t status = avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, 127);
-    bool retry = volume_startup_sent(&volume_startup, status == ERROR_CODE_SUCCESS,
-                                     status == ERROR_CODE_COMMAND_DISALLOWED);
-    if (status == ERROR_CODE_SUCCESS) {
-        media_tracker.volume = 127; // desired PLAY restore level, not telemetry
-        btstack_run_loop_set_timer(timer, 3000);
-        btstack_run_loop_add_timer(timer);
-    } else if (retry) {
-        btstack_run_loop_set_timer(timer, 250);
-        btstack_run_loop_add_timer(timer);
-    } else {
-        printf("AVRCP: initial volume not sent (status %u, attempts %u)\n", status, volume_startup.attempts);
-    }
-}
-
-int get_bt_confirmed_volume(void) { return volume_startup.confirmed; }
+int get_bt_confirmed_volume(void){return volume_sync_confirmed();}
 
 // getter returns a pointer to that storage
 bool * get_is_bt_sink_volume_changed_ptr(void){
@@ -2693,8 +2637,7 @@ static void avrcp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t 
                 return;
             }
             media_tracker.avrcp_cid = local_cid;
-            btstack_run_loop_remove_timer(&volume_startup_timer);
-            volume_startup_reset(&volume_startup, true);
+            volume_sync_connected(btstack_run_loop_get_time_ms());
             avrcp_subevent_connection_established_get_bd_addr(packet, event_addr);
 
             printf("AVRCP: Channel to %s successfully opened, avrcp_cid 0x%02x\n", bd_addr_to_str(event_addr), media_tracker.avrcp_cid);
@@ -2708,18 +2651,12 @@ static void avrcp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t 
             avrcp_controller_enable_notification(media_tracker.avrcp_cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
             printf("Enable Battery Status Change notification\n");
             avrcp_controller_enable_notification(media_tracker.avrcp_cid, AVRCP_NOTIFICATION_EVENT_BATT_STATUS_CHANGED);
-            // Notification setup can leave the controller busy. Defer and bound
-            // retries rather than discarding the SET_VOLUME return status.
-            btstack_run_loop_set_timer_handler(&volume_startup_timer, volume_startup_handler);
-            btstack_run_loop_set_timer(&volume_startup_timer, 250);
-            btstack_run_loop_add_timer(&volume_startup_timer);
             return;
         
         case AVRCP_SUBEVENT_CONNECTION_RELEASED:
             if (avrcp_subevent_connection_released_get_avrcp_cid(packet) != media_tracker.avrcp_cid) return;
             printf("AVRCP Target: Disconnected, avrcp_cid 0x%02x\n", avrcp_subevent_connection_released_get_avrcp_cid(packet));
-            btstack_run_loop_remove_timer(&volume_startup_timer);
-            volume_startup_reset(&volume_startup, false);
+            volume_sync_disconnected(btstack_run_loop_get_time_ms());
             media_tracker.avrcp_cid = 0;
             return;
         default:
@@ -2733,7 +2670,7 @@ static void avrcp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t 
 
 
 bool get_bt_mute(){
-    return is_muted;
+    return volume_sync_muted();
 }
 
 
@@ -2768,18 +2705,12 @@ static void avrcp_target_packet_handler(uint8_t packet_type, uint16_t channel, u
             }
             switch (operation_id) {
                 case AVRCP_OPERATION_ID_PLAY:
-                    cancel_initial_volume();
-                    is_muted = false;
-                    _bt_sink_volume_changed = true;
-                    avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, media_tracker.volume);
-                    //a2dp_demo_timer_start(&media_tracker);
+                    _bt_sink_volume_changed=true;
+                    volume_sync_pause(false,btstack_run_loop_get_time_ms());
                     break;
                 case AVRCP_OPERATION_ID_PAUSE:
-                    cancel_initial_volume();
-                    //a2dp_demo_timer_pause(&media_tracker);
-                    _bt_sink_volume_changed = true;
-                    is_muted = true;
-                    avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, 0);
+                    _bt_sink_volume_changed=true;
+                    volume_sync_pause(true,btstack_run_loop_get_time_ms());
                     break;
                 case AVRCP_OPERATION_ID_STOP:
                     status = avdtp_source_stop_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
@@ -2798,7 +2729,7 @@ static void avrcp_target_packet_handler(uint8_t packet_type, uint16_t channel, u
 }
 
 uint8_t get_bt_volume(){
-    return media_tracker.volume;
+    return volume_sync_desired();
 }
 
 static void avrcp_controller_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size){
@@ -2815,26 +2746,16 @@ static void avrcp_controller_packet_handler(uint8_t packet_type, uint16_t channe
             uint8_t response = avrcp_subevent_notification_volume_changed_get_command_type(packet);
             if (response != AVRCP_CTYPE_RESPONSE_INTERIM && response != AVRCP_CTYPE_RESPONSE_CHANGED_STABLE) break;
             uint8_t volume = avrcp_subevent_notification_volume_changed_get_absolute_volume(packet);
-            if (!volume_startup_notification(&volume_startup, volume, response == AVRCP_CTYPE_RESPONSE_CHANGED_STABLE)) break;
-            if (!volume_startup.pending && !volume_startup.awaiting) btstack_run_loop_remove_timer(&volume_startup_timer);
-            if (!is_muted) media_tracker.volume = volume;
-            
-            _bt_sink_volume_changed = true;
-            printf("AVRCP Controller: Notification Absolute Volume %d %%\n", media_tracker.volume * 100 / 127);\
-
+            volume_sync_notification(volume,response==AVRCP_CTYPE_RESPONSE_CHANGED_STABLE,btstack_run_loop_get_time_ms());
+            _bt_sink_volume_changed=true;
+            printf("AVRCP Controller: volume %u/127 (%s)\n",volume,response==AVRCP_CTYPE_RESPONSE_INTERIM?"interim":"changed");
             break;
         }
         case AVRCP_SUBEVENT_SET_ABSOLUTE_VOLUME_RESPONSE: {
             if (avrcp_subevent_set_absolute_volume_response_get_avrcp_cid(packet) != media_tracker.avrcp_cid) break;
             uint8_t response = avrcp_subevent_set_absolute_volume_response_get_command_type(packet);
             uint8_t volume = avrcp_subevent_set_absolute_volume_response_get_absolute_volume(packet);
-            btstack_run_loop_remove_timer(&volume_startup_timer);
-            if (volume_startup_response(&volume_startup, response == AVRCP_CTYPE_RESPONSE_ACCEPTED, volume)) {
-                if (!is_muted) media_tracker.volume = volume;
-                printf("AVRCP: confirmed absolute volume %u/127\n", volume);
-            } else {
-                printf("AVRCP: absolute volume rejected/invalid (response %u)\n", response);
-            }
+            volume_sync_response(response==AVRCP_CTYPE_RESPONSE_ACCEPTED,volume,btstack_run_loop_get_time_ms());
             break;
         }
         case AVRCP_SUBEVENT_NOTIFICATION_EVENT_BATT_STATUS_CHANGED:

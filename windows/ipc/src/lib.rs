@@ -84,6 +84,13 @@ pub struct Snapshot {
     /// System output volume 0..=100 (the default render endpoint — the AirPods
     /// when they're active). Owned by the daemon so it can duck for CA.
     pub volume: u8,
+    /// Confirmed AirPods AVRCP level 0..=127 for the IF820 viewer. Unknown or
+    /// disconnected readings are None; this is separate from Windows percent.
+    #[serde(default)]
+    pub hardware_volume: Option<u8>,
+    /// IF820 volume synchronization phase; empty when unavailable.
+    #[serde(default)]
+    pub hardware_volume_sync: String,
     /// The output is muted.
     pub muted: bool,
     /// Latest validated heart-rate BPM (AirPods Pro 3 RTBuddy). `None` when HR

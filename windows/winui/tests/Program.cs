@@ -50,6 +50,28 @@ foreach (ushort bad in new ushort[] { 0, 29, 221, ushort.MaxValue })
 }
 var legacy = ((DaemonEvent.State)Wire.ParseEvent("""{"event":"state","connected":true,"heart_rate":82}""")!).Snapshot;
 Require(legacy.HeartRateEnabled is null && legacy.ConnectionTransport == "windows", "Legacy defaults changed.");
+Require(legacy.HardwareVolume is null && legacy.HardwareVolumeSync == "" && !HardwareVolumeReading.Visible(legacy),
+    "Older snapshots fabricated a hardware volume reading.");
+var hardware = ((DaemonEvent.State)Wire.ParseEvent("""{"event":"state","connected":true,"connection_transport":"if820","volume":25,"hardware_volume":70,"hardware_volume_sync":"active"}""")!).Snapshot;
+Require(HardwareVolumeReading.Visible(hardware) && HardwareVolumeReading.Raw(hardware) == 70
+    && HardwareVolumeReading.Percent(70) == 55 && hardware.Volume == 25,
+    "Hardware volume was confused with the separate Windows percentage.");
+Require(HardwareVolumeReading.StatusKey(hardware) == "HardwareVolume_Synchronized", "Active sync status lost.");
+hardware.HardwareVolume = 0;
+Require(HardwareVolumeReading.Raw(hardware) == 0 && HardwareVolumeReading.Percent(0) == 0,
+    "Confirmed zero volume was treated as unknown.");
+hardware.HardwareVolume = 127;
+Require(HardwareVolumeReading.Raw(hardware) == 127 && HardwareVolumeReading.Percent(127) == 100,
+    "Full remote scale did not display as100%.");
+hardware.HardwareVolume = 128;
+Require(HardwareVolumeReading.Raw(hardware) is null, "Invalid AVRCP value displayed.");
+hardware.HardwareVolume = 70; hardware.HardwareVolumeSync = "legacy";
+Require(HardwareVolumeReading.StatusKey(hardware) == "HardwareVolume_Separate", "Legacy gain mislabelled synchronized.");
+hardware.Connected = false;
+Require(HardwareVolumeReading.Raw(hardware) is null, "Disconnect retained a hardware reading.");
+hardware.Connected = true; hardware.ConnectionTransport = "windows";
+Require(!HardwareVolumeReading.Visible(hardware) && HardwareVolumeReading.Raw(hardware) is null,
+    "IF820 hardware viewer remained visible after transport changed.");
 Require(HeartRateReading.MonitoringEnabled(legacy, true), "Legacy connected switch state was lost.");
 Require(HeartRateReading.FreshBpm(legacy, 4999) == 82 && HeartRateReading.FreshBpm(legacy, 5001) is null,
     "Legacy compatibility lost bounded freshness.");
@@ -78,4 +100,4 @@ if (OperatingSystem.IsWindows())
     using var afterExit = new AppInstanceGuard(scope);
     Require(afterExit.TryOwn(), "Instance guard was not released on exit.");
 }
-Console.WriteLine("WinUI IPC, preference, bounded heart-rate freshness and instance IPC: PASS");
+Console.WriteLine("WinUI IPC, hardware volume viewer, preference, bounded heart-rate freshness and instance IPC: PASS");

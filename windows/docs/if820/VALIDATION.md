@@ -81,6 +81,53 @@ The user requested faster recovery only if existing behavior could be preserved.
 
 If the selected output changes during a conversation, the cycle is discarded without altering the new device; the former output may retain its reduced level. There is no arbitrary timeout that raises audio during ongoing speech.
 
+## Synchronized volume and hardware viewer: 27 November 2026
+
+The dongle previously applied Windows USB gain while AirPods swipes separately
+changed AVRCP gain. The new opt-in mode makes the AirPods the only master gain
+stage; the daemon mirrors the Windows percentage and confirmed AirPods level.
+The read-only hardware-volume viewer shows the confirmed 0..127 level beneath
+the existing slider. It does not create a second control or gain stage.
+
+- The real IF820 endpoint reported hardware volume and mute support (`0x3`).
+  The daemon also checks hardware volume support before requesting bypass.
+- Native firmware parser/lease/PCM tests, host volume lifecycle and stream
+  recovery tests, host self-tests, **27 daemon tests**, and WinUI contract tests
+  passed. Release firmware, host, daemon and WinUI builds passed. Tests cover
+  legacy defaults, mute during bypass, leases, malformed frames, nonces,
+  activation boundaries, queued changes, late responses, failed Windows mirrors,
+  phase/epoch barriers, CA ownership and raw-volume rounding preservation.
+- The RP2040 bridge was flashed with validated firmware **0.2.0** and returned
+  with the expected USB identity. All **575 app payload files** were verified
+  during installation; installed daemon, companion and WinUI hashes matched the
+  builds. A timestamped app backup was retained. No custom driver or Secure Boot
+  configuration was changed. The original standalone executable hash was unchanged.
+- The installed host reached `volume_sync=active` and continued Bluetooth audio
+  playback with zero reported control drops. Actual down/up swipes produced
+  confirmed levels throughout the range, including the maximum and raw 63
+  (displayed as 50%), with the Windows percentage following. The user confirmed
+  both indicators followed and sound was clear in both earbuds.
+- A speech test recorded Windows volume **81 -> 25 -> 15 -> 25 -> 81**, with
+  accepted AVRCP values **103 -> 32 -> 19 -> 32 -> 103**. No command confirmation
+  was misclassified as a manual gesture during this cycle. The user confirmed
+  normal reduction and restoration. CA timing was not changed.
+- Visual inspection showed the hardware-volume bar beneath the main slider,
+  matching percentages and the synchronized status. Allow Off was enabled through
+  the app's saved preference, and the Off button became available without changing
+  the selected listening mode. Previously enabled heart-rate monitoring was
+  restored after installation and fresh readings resumed.
+
+Local evidence is in ignored `windows/logs/unified-volume-*.json` and build logs,
+plus the installed daemon log. Firmware UF2 SHA256:
+`161f03a4781f59ed97354ce9366bb1777d25cd716b36d7dd268f2a64972b87f6`.
+
+Physical lease expiry, malformed/late hardware replies, pause/mute and repeated
+reconnect stress were not injected during this run. Standalone compatibility
+with the new firmware was verified by its legacy-default code/tests, not by a
+new physical standalone handoff. Accepted AVRCP replies with a different level
+currently fail safely; device-specific quantization/limits beyond the observed
+AirPods firmware remain to be tested.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

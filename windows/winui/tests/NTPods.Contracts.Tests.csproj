@@ -9,6 +9,7 @@
     <Compile Include="../NTPods.WinUI/Ipc/Messages.cs" Link="Messages.cs" />
     <Compile Include="../NTPods.WinUI/Ipc/ConnectionPreferences.cs" Link="ConnectionPreferences.cs" />
     <Compile Include="../NTPods.WinUI/Ipc/HeartRateReading.cs" Link="HeartRateReading.cs" />
+    <Compile Include="../NTPods.WinUI/Ipc/HardwareVolumeReading.cs" Link="HardwareVolumeReading.cs" />
     <Compile Include="../NTPods.WinUI/Services/AppInstanceGuard.cs" Link="AppInstanceGuard.cs" />
   </ItemGroup>
 </Project>

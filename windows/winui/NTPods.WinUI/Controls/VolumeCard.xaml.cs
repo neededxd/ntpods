@@ -36,6 +36,12 @@ public sealed partial class VolumeCard : UserControl
             _suppressVolume = false;
             VolumeText.Text = s.Muted ? Localize.Get("Volume_Muted") : $"{s.Volume}%";
             MuteToggle.IsChecked = s.Muted;
+            HardwareVolumeSection.Visibility = HardwareVolumeReading.Visible(s) ? Visibility.Visible : Visibility.Collapsed;
+            var raw = HardwareVolumeReading.Raw(s);
+            HardwareVolumeText.Text = raw is byte value ? $"{HardwareVolumeReading.Percent(value)}% · {value}/127" : "--";
+            HardwareVolumeBar.Value = raw ?? 0;
+            HardwareVolumeBar.Visibility = raw.HasValue ? Visibility.Visible : Visibility.Collapsed;
+            HardwareVolumeStatus.Text = Localize.Get(HardwareVolumeReading.StatusKey(s));
         }
         finally
         {

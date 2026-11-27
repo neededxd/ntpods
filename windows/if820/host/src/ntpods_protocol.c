@@ -51,7 +51,7 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
     if (!line || !command) return false;
     memset(command,0,sizeof(*command));
     const char *p = line;
-    enum { CMD=1, MODE=2, ENABLED=4, CHANNEL=8, DATA=16, AUTO=32, MANUAL=64, ID=128 };
+    enum { CMD=1, MODE=2, ENABLED=4, CHANNEL=8, DATA=16, AUTO=32, MANUAL=64, ID=128, VOLUME=256 };
     unsigned seen=0;
     char name[16] = {0};
     skip_space(&p);
@@ -70,6 +70,7 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
         else if (strcmp(key,"auto")==0) bit=AUTO;
         else if (strcmp(key,"manual")==0) bit=MANUAL;
         else if (strcmp(key,"id")==0) bit=ID;
+        else if (strcmp(key,"volume")==0) bit=VOLUME;
         if (!bit || (seen&bit)) return false;
         seen|=bit;
         if (bit==CMD) {
@@ -86,12 +87,13 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
             char channel[8]; if (!string_value(&p,channel,sizeof(channel))) return false;
             if (!strcmp(channel,"att")) command->att=true;
             else if (strcmp(channel,"aacp")) return false;
-        } else if (bit==ID) {
+        } else if (bit==ID || bit==VOLUME) {
             skip_space(&p); if (*p<'0'||*p>'9') return false;
             if (*p=='0' && p[1]>='0' && p[1]<='9') return false;
             uint64_t id=0;
             do { id=id*10+(unsigned)(*p++-'0'); if (id>UINT32_MAX) return false; } while (*p>='0'&&*p<='9');
-            command->id=(uint32_t)id; command->have_id=true;
+            if(bit==ID){command->id=(uint32_t)id; command->have_id=true;}
+            else {if(id>127)return false;command->volume=(uint8_t)id;command->have_volume=true;}
         }
         skip_space(&p);
         if (*p == '}') { ++p; break; }
@@ -109,6 +111,12 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
     } else if (!strcmp(name,"raw_send")) {
         if (seen!=(CMD|CHANNEL|DATA)) return false;
         command->kind=NTPODS_RAW_SEND;
+    } else if (!strcmp(name,"volume_sync")) {
+        if(seen!=(CMD|ENABLED)&&(!command->enabled||seen!=(CMD|ENABLED|VOLUME)))return false;
+        command->kind=NTPODS_VOLUME_SYNC;
+    } else if (!strcmp(name,"volume")) {
+        if(seen!=(CMD|VOLUME))return false;
+        command->kind=NTPODS_VOLUME;
     } else if (!strcmp(name,"mic_mode")) {
         if (seen!=(CMD|AUTO|MANUAL)) return false;
         command->kind=NTPODS_MIC_MODE;

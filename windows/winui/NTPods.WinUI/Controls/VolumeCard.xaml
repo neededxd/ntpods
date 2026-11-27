@@ -28,6 +28,22 @@
                            MinWidth="56"
                            Margin="8,0,0,0" />
             </Grid>
+            <StackPanel x:Name="HardwareVolumeSection" Spacing="4" Visibility="Collapsed">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding [HardwareVolume_Title], Source={StaticResource Loc}}"
+                               FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock x:Name="HardwareVolumeText" Grid.Column="1" Text="--" FontSize="12" />
+                </Grid>
+                <ProgressBar x:Name="HardwareVolumeBar" Minimum="0" Maximum="127" Value="0"
+                             Height="4" IsIndeterminate="False"
+                             AutomationProperties.Name="{Binding [HardwareVolume_Title], Source={StaticResource Loc}}" />
+                <TextBlock x:Name="HardwareVolumeStatus" FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+            </StackPanel>
             <ToggleButton x:Name="MuteToggle" Content="{Binding [MuteToggle_Content], Source={StaticResource Loc}}" Click="Mute_Click" />
         </StackPanel>
     </Border>

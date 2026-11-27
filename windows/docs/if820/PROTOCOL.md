@@ -25,6 +25,8 @@ Each command is one ASCII JSON object followed by a newline. Optional `id` is an
 | `status` | `cmd` | Request a current status record; no separate acknowledgement. |
 | `raw_send` | `cmd`, `channel`, `data` | Queue a raw AACP or ATT control packet; external mode only. |
 | `mic_mode` | `cmd`, `auto`, `manual` | Set microphone policy. Effective intent is `manual || (auto && WindowsCaptureActive)`. |
+| `volume_sync` | `cmd`, `enabled`; optional `volume` when enabled | Enable ownership with a raw AVRCP level 0..127, or renew existing ownership without `volume`. When disabled, omit `volume`. |
+| `volume` | `cmd`, `volume` | Queue a raw AVRCP level 0..127 while integrated volume ownership is available. This is not a Windows percentage. |
 | `anc` | `cmd`, `mode` | Queue listening mode 1=off, 2=ANC, 3=transparency, 4=adaptive. |
 | `pair` | `cmd` | Disconnect and scan for pairing. |
 | `reconnect` | `cmd` | Request connection to the saved peer. |
@@ -37,6 +39,10 @@ Examples:
 {"cmd":"raw_send","channel":"aacp","data":"0400040009000d02000000","id":1}
 {"cmd":"raw_send","channel":"att","data":"0a2a00","id":2}
 {"cmd":"mic_mode","auto":true,"manual":false,"id":3}
+{"cmd":"volume_sync","enabled":true,"volume":70,"id":4}
+{"cmd":"volume_sync","enabled":true,"id":7}
+{"cmd":"volume","volume":64,"id":5}
+{"cmd":"volume_sync","enabled":false,"id":6}
 {"cmd":"status"}
 ```
 
@@ -58,12 +64,89 @@ The ellipsis above is descriptive, not valid wire hex. A successful acknowledgem
 - `packet`: `channel` is `aacp` or `att`; `data` contains a complete received L2CAP control payload as lowercase hex. AACP microphone audio is consumed by the host and excluded. The daemon's existing parsers handle protocol-level framing and fragmented RTBuddy messages.
 - `status`: existing fields include `connected`, `aacp`, `mic`, `anc`, `left`, `right`, `case`, `hci_ready`, `playback` and `audio_bridge`. Battery `-1` and ANC `0` mean unknown. `aacp` becomes true after paced initialization settles, not merely when the channel opens.
 - `bt_streaming` reports an accepted AVDTP START, a current media endpoint in STREAMING state and an active media timer. `playback` continues to mean USB playback input is active; it does not establish Bluetooth playback. Neither field confirms audible sound. The daemon logs status transitions without addresses or sensor readings.
-- `bt_volume` is the AirPods' confirmed AVRCP absolute volume (0..127), or -1 when unknown. It is separate from the app's Windows volume percentage. The dongle applies Windows USB volume/mute to PCM before encoding, so the host requests full Bluetooth scale on connection instead of adding the former 64/127 startup attenuation. This is not PCM amplification. The startup request has bounded busy retries; later remote volume changes are respected rather than repeatedly overridden.
+- `bt_volume` is the AirPods' confirmed AVRCP absolute volume (0..127), or -1 when unknown. `volume_sync` reports the synchronization phase, and `volume_epoch`/`volume_seq` identify its latest event position. Legacy operation applies Windows USB gain and requests full Bluetooth scale at startup. Integrated synchronization instead negotiates firmware gain bypass before mirroring AirPods and Windows volume; see below.
 - Additional status fields: `external_controls`, `mic_auto`, `mic_manual`, `peer_address`, `local_address`, `device_name`, `att_ready`, `att_registered`, `att_incoming`, `att_error` and `control_drops`. `device_name` is a generic host fallback; the daemon obtains actual device metadata from AACP.
 - Host `heart_rate_*` fields remain for standalone compatibility. In external mode, the main daemon owns heart rate, so its app-facing readings come from received AACP/RTBuddy packets rather than those host fields.
 - `error`: includes a readable `error` string. The daemon reports connection failures instead of treating an open serial port as a working AirPods session.
 
 The child uses a 128-slot control/output queue serviced by a separate writer thread. Pipe backpressure therefore does not block the Bluetooth/audio loop. Drops increment `control_drops`; the daemon treats nonzero drops as a failed control session. Its receive queues are separately bounded (128 AACP, 64 ATT, 32 acknowledgements), and overlong or incomplete output lines fail closed at 16,384 bytes.
+
+## Synchronized volume
+
+The daemon negotiates this mode only for a uniquely selected IF820 endpoint
+whose Core Audio `QueryHardwareSupport` includes
+`ENDPOINT_HARDWARE_SUPPORT_VOLUME`. Otherwise Windows could apply software gain
+in addition to AirPods gain. The daemon maps Windows/NTPods percent to raw
+AVRCP using `round(percent * 127 / 100)` and mirrors remote levels with
+`round(raw * 100 / 127)`. It preserves the exact raw value across renewals, so
+display rounding does not send a different level back to the earbuds. These
+are control positions, not a calibrated loudness or dB conversion.
+
+`volume_sync` acknowledgements confirm that the request was queued, not that
+the mode is active or the remote volume was applied. Repeating an enabled
+request without `volume` renews existing ownership without changing the
+desired level; the daemon sends this heartbeat at least once per second.
+Initial negotiation and local volume changes include an explicit raw level;
+a lease-only request without an existing owner is rejected.
+Omitting the level during renewal prevents a delayed heartbeat from undoing
+a newer earbud gesture. The lease expires after six seconds without renewal.
+The `volume` command changes the desired level but does not renew ownership
+by itself.
+
+The host probes firmware support in legacy mode, waits for an accepted remote
+volume response, then requests firmware bypass. Its `sync` phase is one of
+`legacy`, `probing`, `setting`, `enabling`, `active`, `disabling`,
+`unsupported`, or `error`. Only `active` permits earbud changes to be mirrored
+into Windows. Busy retries are bounded; rejected, mismatched or timed-out
+remote responses do not count as success. A timed-out AVRCP transaction
+requires reconnect because late responses cannot be identified reliably.
+Renewals do not restart a failed handshake; reconnect is required to retry.
+
+Volume changes and phase barriers use this event:
+
+```text
+@NTPODS {"event":"volume","origin":"remote","volume":70,"epoch":2,"seq":17,"sync":"active","muted":false}
+```
+
+- `origin=remote` is a CHANGED notification received while the host
+  is not paused. It is the gesture candidate for Windows mirroring.
+- `origin=confirmed` is an accepted response matching the outstanding SET.
+- `origin=snapshot` covers initial/interim state, paused notifications and
+  every synchronization-phase change. It is a barrier, not a user gesture.
+  Before a remote level is known, its value can be the desired level.
+- `epoch` advances on an AVRCP connection; `seq` increases for each event.
+  Consumers reject stale or duplicate positions and clear pending mirrors
+  at a newer connection or non-active phase barrier.
+- `muted` is the host's logical AVRCP pause/mute state, not the Windows USB
+  mute flag. Pause-generated zero levels must not be treated as volume swipes.
+
+The host treats accepted SET responses separately from peer CHANGED
+notifications, rather than suppressing gestures that match a recently sent
+value. The daemon serializes mirroring with CA changes, checks endpoint
+identity, and marks a gesture as a manual override only after the Windows
+write succeeds. Initial snapshots and SET confirmations must not cancel a
+pending CA restoration.
+
+Firmware **0.2.0** adds two binary CDC bridge frames, separate from the JSON
+commands: frame 7 CONTROL `[1, mode, 0, 0, nonce_u32_le]` and frame 8 STATUS
+`[1, active, 1, 0, nonce_u32_le]`. Each payload is exactly eight bytes; mode
+zero retains USB gain and mode one bypasses it while always honoring USB
+mute. The host renews bypass every 500 ms; the firmware expires it after
+2500 ms. Invalid commands do not extend this lease. DTR session changes and
+USB unmount restore legacy mode. Status retries under backpressure and is
+also sent periodically. See the [firmware contract](../../if820/firmware/GAIN_CONTROL.md)
+for nonce, coalescing and PCM ordering details.
+
+Mode changes discard queued host playback and reset encoding at the firmware
+status boundary. An acknowledgement cannot recall audio already sent to the
+AirPods. On failure after bypass may have been enabled, the host requests
+mode zero and retains remote attenuation; it does not immediately raise the
+AirPods to 127. Older firmware reports no bypass capability, and an unchanged
+standalone companion never requests it: both retain legacy USB gain.
+
+Firmware 0.2.0 and the installed app passed physical swipe/slider synchronization
+and speech-triggered CA restoration on AirPods Pro 3 on 27 November 2026. See
+[the validation record](VALIDATION.md) for the tested cases and remaining limits.
 
 ## Classic ATT behavior
 
@@ -76,6 +159,13 @@ This path carries the existing hearing-assistance implementation. Its physical A
 ## App-facing state and data
 
 The existing snapshot gains `connection_transport`, `transport_status`, `heart_rate_enabled`, `heart_rate_state` and `heart_rate_age_ms`. The UI uses current state and age to clear stale BPM. The main daemon retains the upstream heart-rate database functionality; explicit debug captures of control/status events can also contain device metadata or heart-rate samples. No such values are included in this protocol document's examples.
+
+`hardware_volume` is an optional confirmed AVRCP level 0..127, independent of
+the existing `volume` percentage. `hardware_volume_sync` carries the host phase
+or an empty string when unavailable. The IF820-only read-only viewer beneath
+the main volume slider shows percent and raw level, or `--` when unknown or
+disconnected. It does not issue volume commands and is hidden for the Windows
+Bluetooth transport. Missing fields from older daemons default to unknown.
 
 Heart-rate intent survives a temporary disconnect. A generation-aware single worker serializes activation campaigns across toggles and reconnects, and IF820 activation waits for AACP readiness. Values become stale after five seconds without a valid reading. After twelve seconds of silence following a valid reading, the daemon requests one bounded activation campaign on the existing link, preserving audio. Failed startup alone does not arm endless campaigns; an exhausted campaign requires a new request or reconnect. ACKs never count as heart-rate readings.
 
