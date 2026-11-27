@@ -18,11 +18,11 @@ fn osc_string(packet: &mut Vec<u8>, text: &str) {
 }
 
 fn message(bpm: u16) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(32);
+    let mut packet = Vec::with_capacity(36);
     osc_string(&mut packet, "/chatbox/input");
     // Immediate display, notification sound off. OSC boolean tags have no payload.
     osc_string(&mut packet, ",sTF");
-    osc_string(&mut packet, &format!("{bpm} bpm"));
+    osc_string(&mut packet, &format!("♥ {bpm} bpm"));
     packet
 }
 
@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn osc_packet_matches_chatbox_contract_and_reaches_loopback() {
-        let expected = b"/chatbox/input\0\0,sTF\0\0\0\x00112 bpm\0";
+        let expected = b"/chatbox/input\0\0,sTF\0\0\0\0\xe2\x99\xa5 112 bpm\0";
         assert_eq!(message(112), expected);
         assert_eq!(message(30).len() % 4, 0);
         let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

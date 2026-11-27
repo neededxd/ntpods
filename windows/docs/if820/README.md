@@ -75,7 +75,7 @@ The main app retains its existing settings and heart-rate history location under
 
 Enable **OSC** in VRChat's Action Menu, enable heart-rate monitoring in NTPods,
 then turn on **Share heart rate in VRChat** beneath the monitoring toggle.
-The app sends messages such as `112 bpm` every two seconds to VRChat running on
+The app sends messages such as `♥ 112 bpm` every two seconds to VRChat running on
 the same PC, using its default OSC input port, UDP `127.0.0.1:9000`.
 These messages appear to others according to their chatbox visibility settings.
 

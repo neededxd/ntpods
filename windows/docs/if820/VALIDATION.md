@@ -194,6 +194,13 @@ Live in-game rendering remains for the user's opt-in check. UDP submission
 cannot prove reception or chatbox visibility. Local installation checks are
 in ignored `windows/logs/osc-installed-*.json`.
 
+The subsequent heart-prefix update changes the message to `♥ 112 bpm` using
+UTF-8 U+2665. The exact-packet/loopback test and all 33 daemon tests passed,
+including correct OSC padding for the multibyte character. The rebuilt daemon
+was installed with all 575 payload files verified. Previously active monitoring
+and user-enabled sharing were restored; fresh readings and local sending resumed.
+In-game glyph rendering was not independently observed.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

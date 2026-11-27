@@ -171,7 +171,7 @@ an old reading alive. A dedicated worker sends no more than once every two
 seconds, including retries and rapid toggles, with no backlog/catch-up bursts.
 
 VRChat receives UDP at `127.0.0.1:9000`: OSC address `/chatbox/input`, type tags
-`,sTF`, and string `112 bpm` (synthetic example). `T` means immediate display;
+`,sTF`, and UTF-8 string `♥ 112 bpm` (synthetic example). `T` means immediate display;
 `F` disables notification sound. Each OSC string is NUL terminated and padded
 to four bytes; boolean tags carry no payload. Socket creation is lazy and
 sending is nonblocking. The snapshot lock serializes each send with sharing-off
