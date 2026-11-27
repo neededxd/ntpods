@@ -286,6 +286,54 @@ from this commit. New-device discovery with a second physical pair, physical
 USB unplug/replug, and the full 120-second timeout remain unverified on hardware;
 deadline and cancellation behavior have native tests.
 
+## Embedded firmware setup: 27 November 2026
+
+The Settings firmware wizard embeds an offline payload with bridge 0.2.0,
+RAM-only factory backup firmware, a frozen Python setup helper, the unmodified
+Ezurio HCI 1.0.0 image and programmer, and their notices. The main app requires
+its complete runtime folder but no additional firmware/SDK/Python installation.
+
+- Rebuilding the bridge from source reproduced the previously validated UF2
+  SHA256 `161f03a4781f59ed97354ce9366bb1777d25cd716b36d7dd268f2a64972b87f6`.
+  The newly built RAM backup reader is
+  `e7826f7fc22cf05e57b0a6896d95b182c564ffb432001b746dbfa5a42f4d8cc6`;
+  its RAM-only structure and manifest checksum passed validation. This new
+  compiled backup image has not been exercised on a factory dongle.
+- All **41 daemon tests** passed, including setup readiness, helper ownership,
+  abandoned-request timeout and existing audio/volume/HR checks. The host-owned
+  USB handles are closed before the ready acknowledgement, while the integrated
+  ownership mutex remains held. A review caught and corrected an unsafe attempt
+  to use the Windows driver's process-exit handle closer during maintenance.
+- **59 updater checks**, **30 legacy flash-helper checks** and **7 Python setup
+  tests** passed. They cover target identity/physical location, missing or
+  ambiguous bootloaders, firmware bounds/checksums, stale target revalidation,
+  factory preparation ordering, backup failure, and recovery selection. The
+  frozen helper's dependency self-test passed without opening hardware.
+- WinUI IPC, parser and extraction tests passed against the actual **111-file**
+  bundle, including unsafe paths, collisions, corrupted/missing/extra entries,
+  malformed output and cache tampering. A test exposed Windows backslashes in
+  ZIP names; normalization now precedes strict path checks. That failed test
+  originally raised a Windows exception dialog. The test entrypoint now catches
+  failures, writes their details to stderr and returns a failing exit code.
+- The installed payload verified **577 files**. Read-only inspection from the
+  frozen helper and the actual WinUI wizard found the selected NTPods dongle,
+  exact serial and nonempty physical USB location paths. The displayed bundled
+  version, target mode and review text were visually checked. No firmware is
+  written by opening the Settings page or wizard.
+- With the user's approval, **Flash selected dongle** updated the connected
+  IF820 through the installed wizard using the bundled 0.2.0 bridge image. The
+  helper reported successful programming and verified the returned USB identity.
+  Maintenance released automatically, the existing AirPods bond reconnected,
+  batteries and synchronized volume returned, and heart rate resumed with fresh
+  samples. The user confirmed normal clear audio in both earbuds. No new pairing
+  was required and VRChat heart-rate sharing remained disabled.
+
+Factory conversion and its new RAM backup build are implemented and covered by
+mocked orchestration tests, but have not been physically tested on a stock
+dongle. Cold BOOTSEL recovery is limited to identities verified by a previous
+controlled transition; unrelated or unidentified RP2040 disks are blocked. CI
+workflow and clean-machine packaging checks are separate from the local results.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

@@ -13,5 +13,7 @@
     <Compile Include="../NTPods.WinUI/Ipc/HardwareVolumeReading.cs" Link="HardwareVolumeReading.cs" />
     <Compile Include="../NTPods.WinUI/Services/AppInstanceGuard.cs" Link="AppInstanceGuard.cs" />
     <Compile Include="../NTPods.WinUI/Services/DiagnosticLogTail.cs" Link="DiagnosticLogTail.cs" />
+    <Compile Include="../NTPods.WinUI/Services/FirmwareBundle.cs" Link="FirmwareBundle.cs" />
+    <Compile Include="../NTPods.WinUI/Services/DongleSetupHelper.cs" Link="DongleSetupHelper.cs" />
   </ItemGroup>
 </Project>

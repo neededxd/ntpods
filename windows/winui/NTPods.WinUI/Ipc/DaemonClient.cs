@@ -41,6 +41,11 @@ public sealed class DaemonClient : IDisposable
     private readonly SemaphoreSlim _restartGate = new(1, 1);
     private string _transport = AppSettings.ConnectionTransport;
     private string? _lastLaunchError;
+    private int _flashBusy;
+    public bool OwnsDongleFlashLease => Volatile.Read(ref _flashBusy) != 0;
+    public bool DongleFlashInProgress => Volatile.Read(ref _flashBusy) != 0 || LatestSnapshot?.DongleFlashActive == true;
+    public Snapshot? LatestSnapshot { get; private set; }
+    public event Action? DongleFlashChanged;
 
     public string TransportPreference => _transport;
 
@@ -48,6 +53,7 @@ public sealed class DaemonClient : IDisposable
     /// Never kill a daemon holding driver handles: failure leaves the old choice intact.
     public async Task<bool> SetTransportAsync(string transport)
     {
+        if (DongleFlashInProgress) return false;
         transport = ConnectionPreferences.Normalize(transport);
         await _restartGate.WaitAsync().ConfigureAwait(false);
         try
@@ -88,6 +94,7 @@ public sealed class DaemonClient : IDisposable
     public void Send(object command)
     {
         if (_restarting) return;
+        if (DongleFlashInProgress && command is not (BeginDongleFlashCmd or EndDongleFlashCmd or HelloCmd or GetStateCmd)) return;
         var bytes = Encoding.UTF8.GetBytes(Wire.ToLine(command));
         _outgoing.Writer.TryWrite(bytes);
     }
@@ -116,6 +123,30 @@ public sealed class DaemonClient : IDisposable
     public void RebuildAudio() => Send(new RebuildAudioCmd());
     public void SetName(string name) => Send(new SetNameCmd { Name = name });
     public void Shutdown() => Send(new ShutdownCmd());
+
+    public async Task BeginDongleFlashAsync()
+    {
+        if (_restarting || LatestSnapshot?.DongleFlashActive == true || Interlocked.CompareExchange(ref _flashBusy, 1, 0) != 0)
+            throw new InvalidOperationException("Another connection operation is in progress.");
+        DongleFlashChanged?.Invoke();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnState(Snapshot state) { if (state.DongleFlashReady) ready.TrySetResult(); }
+        SnapshotReceived += OnState;
+        try
+        {
+            Send(new BeginDongleFlashCmd());
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+        }
+        finally { SnapshotReceived -= OnState; }
+    }
+
+    public void EndDongleFlash(bool resume)
+    {
+        if (!OwnsDongleFlashLease) return;
+        Send(new EndDongleFlashCmd { Resume = resume });
+        Interlocked.Exchange(ref _flashBusy, 0);
+        DongleFlashChanged?.Invoke();
+    }
 
     // ---- Reader ------------------------------------------------------------
 
@@ -170,6 +201,7 @@ public sealed class DaemonClient : IDisposable
             finally
             {
                 pipe?.Dispose();
+                LatestSnapshot = null;
                 ConnectionChanged?.Invoke(false);
                 SnapshotReceived?.Invoke(new Snapshot
                 {
@@ -190,6 +222,7 @@ public sealed class DaemonClient : IDisposable
         switch (ev)
         {
             case DaemonEvent.State s:
+                LatestSnapshot = s.Snapshot;
                 SnapshotReceived?.Invoke(s.Snapshot);
                 break;
             case DaemonEvent.Overlay o:

@@ -1,6 +1,8 @@
 using NTPods.WinUI.Ipc;
 using NTPods.WinUI.Services;
 
+try
+{
 static void Require(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
@@ -182,4 +184,18 @@ try
     catch (OperationCanceledException) { }
 }
 finally { File.Delete(Path.Combine(testDirectory, "test.log")); Directory.Delete(testDirectory); }
-Console.WriteLine("WinUI IPC, connection management, bounded log tails, hardware volume, heart rate, VRChat sharing and instance IPC: PASS");
+Require(Wire.ToLine(new BeginDongleFlashCmd()) == "{\"cmd\":\"begin_dongle_flash\"}\n", "Flash lease command changed.");
+Require(Wire.ToLine(new EndDongleFlashCmd { Resume = false }) == "{\"cmd\":\"end_dongle_flash\",\"resume\":false}\n", "Flash lease release changed.");
+Require(!legacy.DongleFlashReady, "An older daemon falsely reported flash readiness.");
+await FirmwareTests.RunAsync();
+if (args is ["--verify-firmware-bundle", var archivePath, var manifestPath])
+    FirmwareTests.VerifyBundle(archivePath, manifestPath);
+Console.WriteLine("WinUI IPC, firmware bundle/protocol, connection management, bounded log tails, hardware volume, heart rate, VRChat sharing and instance IPC: PASS");
+}
+catch (Exception ex)
+{
+    // A test failure must report normally to the caller, not invoke Windows
+    // unhandled-exception reporting or leave a modal application-error dialog.
+    Console.Error.WriteLine("NTPods contract tests failed: " + ex);
+    Environment.ExitCode = 1;
+}

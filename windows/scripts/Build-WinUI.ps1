@@ -1,7 +1,15 @@
 [CmdletBinding()]
-param([switch]$NoRestore, [switch]$Stage)
+param([switch]$NoRestore, [switch]$Stage, [switch]$SkipFirmwareBundleBuild, [string]$PicoProject, [string]$VendorSource)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
+if (-not $SkipFirmwareBundleBuild) {
+    & (Join-Path $project 'if820\scripts\Build-FirmwareBundle.ps1') -PicoProject $PicoProject -VendorSource $VendorSource
+}
+$setupArchive=Join-Path $project 'if820\dist\setup-bundle.zip'
+$setupManifest=Get-Content -LiteralPath (Join-Path $project 'if820\dist\setup-manifest.json') -Raw | ConvertFrom-Json
+if ((Get-FileHash -LiteralPath $setupArchive -Algorithm SHA256).Hash -ine $setupManifest.archiveSha256) {
+    throw 'Embedded firmware setup archive does not match its manifest. Rebuild the firmware bundle.'
+}
 $env:NUGET_PACKAGES = Join-Path $project 'tools\nuget-packages'
 $env:DOTNET_CLI_HOME = Join-Path $project 'tools\dotnet-home'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'

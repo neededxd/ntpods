@@ -1,0 +1,51 @@
+name: IF820 user-mode app
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/if820-user-mode]
+    paths: ['windows/**', '.github/workflows/ci-if820.yml']
+  pull_request:
+    paths: ['windows/**', '.github/workflows/ci-if820.yml']
+permissions:
+  contents: read
+concurrency:
+  group: if820-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  portable-app:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Prepare build tools
+        shell: pwsh
+        run: |
+          python -m pip install ninja==1.11.1.4
+          if ($LASTEXITCODE) { throw 'Ninja setup failed' }
+          ./windows/scripts/Prepare-BuildTools.ps1
+          ./windows/pico2w/scripts/Setup-Build.ps1
+          ./windows/if820/scripts/Setup-HostDependencies.ps1
+      - name: Build and test user-mode app
+        shell: pwsh
+        run: |
+          ./windows/scripts/Build-Host.ps1
+          ./windows/scripts/Build-Daemon.ps1 -Test
+          ./windows/scripts/Build-Daemon.ps1
+          ./windows/scripts/Build-WinUI.ps1 -Stage
+          ./windows/if820/tests/Test-FlashHelpers.ps1
+          ./windows/if820/tests/Test-FirmwareUpdate.ps1
+          dotnet run --project windows/winui/tests/NTPods.Contracts.Tests.csproj -c Release -- --verify-firmware-bundle windows/if820/dist/setup-bundle.zip windows/if820/dist/setup-manifest.json
+          if ($LASTEXITCODE) { throw 'WinUI contracts failed' }
+      - name: Package complete portable app
+        shell: pwsh
+        run: ./windows/scripts/Package-UserApp.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NTPods-IF820-Windows-x64
+          path: windows/build/NTPods-IF820-Windows-x64.zip
+          if-no-files-found: error

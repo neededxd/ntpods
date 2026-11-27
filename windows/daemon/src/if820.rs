@@ -14,7 +14,7 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
 
 const MAX_PACKET: usize = 4092;
 const MAX_LINE: usize = 16384;
@@ -85,6 +85,13 @@ pub fn own_backend(active: bool) -> io::Result<()> {
         *owner=Some(Ownership(h));
     }
     Ok(())
+}
+
+pub fn flasher_active() -> bool {
+    let handle=unsafe { OpenMutexW(0x00100000,0,wide("Local\\NTPodsIF820.Flashing").as_ptr()) };
+    if handle.is_null() { return false; }
+    unsafe { CloseHandle(handle); }
+    true
 }
 
 #[derive(Clone, Debug)]

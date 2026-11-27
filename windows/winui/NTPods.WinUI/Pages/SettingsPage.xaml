@@ -51,6 +51,15 @@
                 </StackPanel>
             </Border>
 
+            <Border Style="{StaticResource Card}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="{Binding [Firmware_Header], Source={StaticResource Loc}}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                    <TextBlock x:Name="BundledFirmwareText" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding [Firmware_SettingsHint], Source={StaticResource Loc}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button Content="{Binding [Firmware_Open], Source={StaticResource Loc}}" Click="Firmware_Click" />
+                </StackPanel>
+            </Border>
+
             <!-- Appearance -->
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="8">

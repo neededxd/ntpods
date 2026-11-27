@@ -82,6 +82,11 @@ public sealed partial class MainWindow : Window
         _client.OverlayReceived += OnOverlay;
         _client.ConnectPromptReceived += OnConnectPrompt;
         _client.ConnectionChanged += OnConnectionChanged;
+        _client.DongleFlashChanged += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            DevicePageView.IsEnabled = !_client.DongleFlashInProgress;
+            SettingsPageView.SetFirmwareBusy(_client.DongleFlashInProgress);
+        });
     }
 
     private void TrySetWindowIcon()
@@ -139,6 +144,8 @@ public sealed partial class MainWindow : Window
     private void RenderSnapshot(Snapshot s)
     {
             _connected = s.Connected;
+            DevicePageView.IsEnabled = !_client.DongleFlashInProgress;
+            SettingsPageView.SetFirmwareBusy(_client.DongleFlashInProgress);
 
             // The device NavigationViewItem mirrors the header: name, a model-aware
             // icon, and a compact battery summary (visible in the expanded pane).
@@ -202,7 +209,7 @@ public sealed partial class MainWindow : Window
             // Already connected — a proximity "Connect?" prompt is stale (the daemon
             // can still emit it from a BLE advertisement while the AACP session is
             // live). Suppress both the popup and the in-app InfoBar.
-            if (_connected) return;
+            if (_connected || _client.DongleFlashInProgress) return;
 
             // The iOS-style centred "Connect?" popup — shows even when the app is
             // hidden to the tray. Also mirror it in the in-app InfoBar.

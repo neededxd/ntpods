@@ -1,8 +1,8 @@
 [CmdletBinding()]
-param([ValidateRange(1,64)][int]$Jobs = 8)
+param([ValidateRange(1,64)][int]$Jobs = 8, [string]$PicoProject)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
-$picoProject = Join-Path (Split-Path -Parent $project) 'pico2w'
+if (-not $PicoProject) { $PicoProject = Join-Path (Split-Path -Parent $project) 'pico2w' }
 $sdk = Join-Path $picoProject 'deps/pico-sdk'
 $arm = Join-Path $picoProject 'tools/arm'
 $picotool = Join-Path $picoProject 'tools/picotool/picotool'

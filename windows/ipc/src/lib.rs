@@ -52,6 +52,11 @@ pub struct Snapshot {
     pub auto_connect: bool,
     #[serde(default)]
     pub pairing: bool,
+    /// True only after the daemon has released USB/audio handles for setup.
+    #[serde(default)]
+    pub dongle_flash_ready: bool,
+    #[serde(default)]
+    pub dongle_flash_active: bool,
     #[serde(default)]
     pub heart_rate_enabled: bool,
     #[serde(default)]
@@ -204,6 +209,10 @@ pub enum Command {
     PairAirPods { #[serde(default)] new_device: bool },
     /// Allow automatic IF820 connections; manual Connect/Stop remains available.
     SetAutoConnect { on: bool },
+    /// Release the dongle while preserving exclusive main-app ownership.
+    BeginDongleFlash,
+    /// End setup only once the helper has exited; optionally reconnect audio.
+    EndDongleFlash { resume: bool },
     /// Rebuild the Windows audio route without touching the AAP session: toggle
     /// the AirPods' audio services off and on, which is exactly what pressing
     /// Disconnect then Connect does by hand.

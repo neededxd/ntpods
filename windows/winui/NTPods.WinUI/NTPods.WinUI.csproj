@@ -36,6 +36,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\if820\dist\setup-bundle.zip" LogicalName="firmware.if820.bundle.zip" />
+    <EmbeddedResource Include="..\..\if820\dist\setup-manifest.json" LogicalName="firmware.if820.manifest.json" />
+  </ItemGroup>
+  <Target Name="RequireDongleSetupBundle" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('..\..\if820\dist\setup-bundle.zip') Or !Exists('..\..\if820\dist\setup-manifest.json')" Text="The embedded IF820 setup bundle is missing. Build the dongle setup bundle before building WinUI." />
+  </Target>
+
+  <ItemGroup>
     <!-- UI strings (x:Uid + code lookups) compiled into resources.pri. -->
     <PRIResource Include="Strings\**\*.resw" />
   </ItemGroup>

@@ -275,4 +275,31 @@
   <data name="Debug_CopyFailed" xml:space="preserve"><value>Could not copy the log.</value></data>
   <data name="Debug_LiveStatus" xml:space="preserve"><value>Live · {0} lines · showing up to 2,000 recent lines</value></data>
   <data name="Debug_PausedStatus" xml:space="preserve"><value>Paused · {0} lines</value></data>
+  <data name="Firmware_Header" xml:space="preserve"><value>USB dongle firmware</value></data>
+  <data name="Firmware_Open" xml:space="preserve"><value>Flash USB dongle</value></data>
+  <data name="Firmware_Bundled" xml:space="preserve"><value>Bundled bridge firmware: {0}</value></data>
+  <data name="Firmware_Unavailable" xml:space="preserve"><value>Firmware bundle unavailable</value></data>
+  <data name="Firmware_SettingsHint" xml:space="preserve"><value>Set up a factory IF820 or update its USB bridge using the firmware included with NTPods.</value></data>
+  <data name="Firmware_Intro" xml:space="preserve"><value>For the Ezurio Vela IF820 USB-A dongle (450-00185). Setup is offline and includes the radio and USB bridge firmware. Inspecting devices does not change them.</value></data>
+  <data name="Firmware_Details" xml:space="preserve"><value>Firmware details</value></data>
+  <data name="Firmware_Target" xml:space="preserve"><value>USB dongle</value></data>
+  <data name="Firmware_Help" xml:space="preserve"><value>If no dongle appears, reconnect it normally and choose Refresh. For recovery, hold the IF820’s BOOTSEL pinhole while plugging it in, then release it when RPI-RP2 appears. Recovery needs a previously verified device mapping; an unidentified RPI-RP2 drive cannot be flashed. Disconnect unrelated Pico/RP2040 devices.</value></data>
+  <data name="Firmware_Refresh" xml:space="preserve"><value>Refresh</value></data>
+  <data name="Firmware_Flash" xml:space="preserve"><value>Flash selected dongle</value></data>
+  <data name="Firmware_Close" xml:space="preserve"><value>Close</value></data>
+  <data name="Firmware_Busy" xml:space="preserve"><value>Setup is running. Keep the dongle plugged in and NTPods open. Closing or cancelling is unavailable until setup finishes.</value></data>
+  <data name="Firmware_SelectHint" xml:space="preserve"><value>Select the intended dongle before flashing.</value></data>
+  <data name="Firmware_Review" xml:space="preserve"><value>Selected: {0}&#10;{1}&#10;Install bridge firmware {2}. This interrupts dongle audio. Factory setup also programs the Bluetooth radio and saves a recovery backup.</value></data>
+  <data name="Firmware_Factory" xml:space="preserve"><value>Factory firmware — initial setup</value></data>
+  <data name="Firmware_Existing" xml:space="preserve"><value>NTPods firmware — bridge update</value></data>
+  <data name="Firmware_Inspecting" xml:space="preserve"><value>Verifying bundled files and looking for USB dongles…</value></data>
+  <data name="Firmware_NoTarget" xml:space="preserve"><value>No supported dongle was found. Check the connection and the recovery instructions below.</value></data>
+  <data name="Firmware_Preparing" xml:space="preserve"><value>Checking setup files and releasing the audio connection…</value></data>
+  <data name="Firmware_Success" xml:space="preserve"><value>Dongle setup completed</value></data>
+  <data name="Firmware_Error" xml:space="preserve"><value>Dongle setup did not complete</value></data>
+  <data name="Firmware_Backup" xml:space="preserve"><value>Recovery backup: {0}</value></data>
+  <data name="Firmware_Done" xml:space="preserve"><value>The helper verified the dongle after programming. You can close this window and pair your AirPods in NTPods.</value></data>
+  <data name="Firmware_RetryHint" xml:space="preserve"><value>Review the message, reconnect the dongle if needed, then Refresh before trying again.</value></data>
+  <data name="Firmware_Recovery" xml:space="preserve"><value>Verified dongle in recovery mode — bridge recovery</value></data>
+  <data name="Firmware_ConfirmSku" xml:space="preserve"><value>This is an Ezurio 450-00185 IF820 USB-A dongle, not a development board or another probe.</value></data>
 </root>

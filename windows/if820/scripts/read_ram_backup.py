@@ -27,7 +27,7 @@ def exact(port, length):
     return bytes(result)
 
 
-def read_flash(port, size, pass_number):
+def read_flash(port, size, pass_number, progress=None):
     image = bytearray()
     for offset in range(0, size, 4096):
         length = min(4096, size - offset)
@@ -39,6 +39,8 @@ def read_flash(port, size, pass_number):
         if exact(port, 1) != b"\n" or zlib.crc32(chunk) != int(header[3], 16):
             raise RuntimeError(f"CRC or frame error at {offset}")
         image.extend(chunk)
+        if progress:
+            progress(pass_number, offset + length, size)
         if (offset + length) % (256 * 1024) == 0:
             print(f"Pass {pass_number}: {offset + length}/{size} bytes", file=sys.stderr)
     return bytes(image)
@@ -59,24 +61,18 @@ def as_uf2(data):
     return bytes(result)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--serial", required=True)
-    parser.add_argument("--port")
-    parser.add_argument("--bootloader-serial", required=True)
-    parser.add_argument("--metadata", type=Path, required=True,
-                        help="stock-probe-settings.json saved before entering BOOTSEL")
-    parser.add_argument("--reboot", action="store_true")
-    args = parser.parse_args()
-    metadata = json.loads(args.metadata.read_text())
-    if metadata.get("serial") != args.serial:
+def create_backup(serial_number, bootloader_serial, metadata_path, port_name=None,
+                  reboot=False, progress=None):
+    """Reusable implementation for the frozen setup helper; no child Python needed."""
+    metadata = json.loads(metadata_path.read_text())
+    if metadata.get("serial") != serial_number:
         raise RuntimeError("Metadata belongs to another device")
     # SDK NO_FLASH builds use an all-EE USB serial. Verify the physical flash
     # unique ID through INFO before any reads instead of trusting that placeholder.
     ports = [p for p in list_ports.comports() if p.vid == 0xCAFE and p.pid == 0x4020]
-    if len(ports) != 1 or (args.port and ports[0].device.upper() != args.port.upper()):
+    if len(ports) != 1 or (port_name and ports[0].device.upper() != port_name.upper()):
         raise RuntimeError("Expected exactly one matching IF820 RAM Backup USB serial interface")
-    directory = args.metadata.parent
+    directory = metadata_path.parent
     manifest_path = directory / "backup-manifest.json"
     image_path = directory / "rp2040-stock-full.uf2"
     binary_path = directory / "rp2040-stock-full.bin"
@@ -92,13 +88,13 @@ def main():
         port.readline()
         port.write(b"INFO\n")
         info = port.readline().decode("ascii").strip().split()
-        if len(info) != 5 or info[:2] != ["INFO", "1"] or info[2].upper() != args.serial.upper():
+        if len(info) != 5 or info[:2] != ["INFO", "1"] or info[2].upper() != serial_number.upper():
             raise RuntimeError(f"Unexpected backup firmware identity: {info}")
         size = int(info[4])
         if size < 1024 * 1024 or size > 16 * 1024 * 1024 or size & (size - 1):
             raise RuntimeError(f"Unexpected JEDEC flash capacity: {size}")
-        data = read_flash(port, size, 1)
-        check = read_flash(port, size, 2)
+        data = read_flash(port, size, 1, progress)
+        check = read_flash(port, size, 2, progress)
         binary_hash = hashlib.sha256(data).hexdigest()
         if hashlib.sha256(check).hexdigest() != binary_hash:
             raise RuntimeError("Full-flash second-read verification failed")
@@ -106,19 +102,33 @@ def main():
         binary_path.write_bytes(data)
         image_path.write_bytes(uf2)
         manifest = {"version": 1, "created_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
-                    "device": metadata, "bootloader_serial": args.bootloader_serial,
+                    "device": metadata, "bootloader_serial": bootloader_serial,
                     "image": image_path.name, "sha256": hashlib.sha256(uf2).hexdigest(),
                     "bytes": len(uf2), "binary_sha256": binary_hash,
                     "jedec": info[3], "flash_bytes": size,
                     "method": "RAM-only firmware, CDC, per-chunk CRC32, two complete reads"}
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
-        print(json.dumps({"manifest": str(manifest_path), "flash_bytes": size,
-                          "jedec": info[3], "binary_sha256": binary_hash}, indent=2))
-        if args.reboot:
+        if reboot:
             port.write(b"REBOOT\n")
             response = port.readline().strip()
             if response != b"REBOOT OK":
                 raise RuntimeError(f"Unexpected reboot response: {response!r}")
+        return {"manifest": str(manifest_path), "flash_bytes": size,
+                "jedec": info[3], "binary_sha256": binary_hash}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--port")
+    parser.add_argument("--bootloader-serial", required=True)
+    parser.add_argument("--metadata", type=Path, required=True,
+                        help="stock-probe-settings.json saved before entering BOOTSEL")
+    parser.add_argument("--reboot", action="store_true")
+    args = parser.parse_args()
+    result = create_backup(args.serial, args.bootloader_serial, args.metadata,
+                           args.port, args.reboot)
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

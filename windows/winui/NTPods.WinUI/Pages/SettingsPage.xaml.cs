@@ -25,6 +25,7 @@ public sealed partial class SettingsPage : UserControl
     private bool _applyingStartup;
     private bool _applyingTransport = true;
     private bool _applyingAutoConnect = true;
+    private string? _bundledFirmwareVersion;
 
     public SettingsPage()
     {
@@ -48,6 +49,8 @@ public sealed partial class SettingsPage : UserControl
         AutoConnectSetting.IsOn = AppSettings.AutoConnect;
         _applyingAutoConnect = false;
         _applyingTransport = false;
+        try { _bundledFirmwareVersion = FirmwareBundle.ReadEmbeddedManifest().Version; BundledFirmwareText.Text = Localize.Get("Firmware_Bundled", _bundledFirmwareVersion); }
+        catch { BundledFirmwareText.Text = Localize.Get("Firmware_Unavailable"); }
     }
 
     private void SelectTransport(string transport)
@@ -67,6 +70,12 @@ public sealed partial class SettingsPage : UserControl
     }
 
     private void Debug_Click(object sender, RoutedEventArgs e) => DebugWindow.ShowCurrent();
+    private void Firmware_Click(object sender, RoutedEventArgs e) { if (Client is { } client) FirmwareWindow.ShowCurrent(client); }
+    public void SetFirmwareBusy(bool busy)
+    {
+        TransportCombo.IsEnabled = !busy;
+        AutoConnectSetting.IsEnabled = !busy;
+    }
 
     private async void Transport_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -164,6 +173,7 @@ public sealed partial class SettingsPage : UserControl
     /// Fill the (hidden-by-default) device-info card from the 0x1D metadata.
     public void UpdateDeviceInfo(Snapshot s)
     {
+        BundledFirmwareText.Text = _bundledFirmwareVersion is { } version ? Localize.Get("Firmware_Bundled", version) : Localize.Get("Firmware_Unavailable");
         _applyingAutoConnect = true;
         AutoConnectSetting.IsOn = s.AutoConnect;
         _applyingAutoConnect = false;

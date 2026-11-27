@@ -7,7 +7,7 @@ $project = Split-Path $PSScriptRoot -Parent
 $source = [IO.Path]::GetFullPath((Join-Path $project 'dist'))
 $destination = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'NTPods'))
 $manifest = Get-Content -LiteralPath (Join-Path $source 'app-manifest.json') -Raw | ConvertFrom-Json
-$payloadNames = @('winui','licenses','ntpodsd.exe','NTPods-IF820.exe','avcodec-61.dll','avutil-59.dll','swresample-5.dll','app-manifest.json','SHA256SUMS.txt')
+$payloadNames = @('winui','licenses','ntpodsd.exe','NTPods-IF820.exe','avcodec-61.dll','avutil-59.dll','swresample-5.dll','START-NTPods.cmd','START-HERE.txt','app-manifest.json','SHA256SUMS.txt')
 
 function Get-ChildPath([string]$Root, [string]$Relative) {
     $base = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'

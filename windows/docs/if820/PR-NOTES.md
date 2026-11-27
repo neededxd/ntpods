@@ -25,6 +25,14 @@ branch `feature/if820-user-mode`; upstream remains `arctumn/ntpods`.
   readers handle rotation/truncation and bound the visible tail. A separate
   structured host diagnostic queue and rotating `if820.log` preserve audio/control
   priority. No logs are uploaded automatically.
+- Adds **Flash USB dongle** in Settings with an embedded offline setup bundle.
+  Existing NTPods dongles can update their USB bridge directly; factory setup
+  backs up the stock probe, installs and verifies radio HCI firmware, then writes
+  the bridge. The wizard validates the reviewed payload and physical USB identity,
+  pauses the companion through an explicit daemon maintenance state, and checks
+  that the selected dongle returns. Previously verified BOOTSEL devices can be
+  recovered; unidentified RP2040 boards are blocked. The separate standalone
+  tools remain available, and later bridge updates preserve saved AirPods bonds.
 - Handles battery/device metadata, microphone control, fresh/stale heart-rate
   display, history flush on shutdown and a single main-app instance.
 - Adds a separate, default-off VRChat OSC heart-rate chatbox toggle, with paced
@@ -63,6 +71,16 @@ panel remains available and yields ownership while the main daemon runs. The new
 connection lifecycle and diagnostic reader have automated regression coverage;
 consult the validation record for which main-app workflows were also checked live.
 
+The installed firmware wizard completed a user-approved bridge **0.2.0** update
+on 27 November 2026 and verified the returning dongle's USB identity. The saved
+AirPods pairing reconnected automatically, battery/volume/heart-rate readings
+recovered, and the user confirmed clear audio in both earbuds. The new
+wizard's complete factory conversion and interrupted-write recovery have not
+been physically tested. Automated checks cover bundle integrity and extraction,
+identity substitution, ambiguous bootloaders, pre-write revalidation, bounded
+USB return waits, factory sequencing and daemon maintenance. See the validation
+record for the separate programming, reconnection and audio checks.
+
 Debug log reads `%LOCALAPPDATA%\NTPods\daemon.log` and `if820.log`, retaining at
 most 2,000 lines / 262,144 characters in the viewer. Clear view does not delete
 files. `if820.log` rotates at 2 MiB with one backup; existing `daemon.log` retention
@@ -77,12 +95,15 @@ mute/pause and repeated reconnect stress remain unverified. Queued acknowledgeme
 alone do not establish remote application; see [the volume protocol](PROTOCOL.md#synchronized-volume).
 
 Raw logs, health-history databases, recordings, pairing stores, installed files,
-device backups, downloaded vendor firmware and tool caches are excluded. The
+device backups, downloaded vendor firmware and tool caches are excluded from
+source control. Release builds embed the pinned setup payload and its license
+notices; the build script verifies vendor inputs before packaging them. The
 original local workspace remains available so existing standalone shortcuts
 continue to work.
 
 Before an upstream merge or binary release, review the transport/process
 lifecycle, supported hardware/USB identifiers, localization of new UI strings,
 installer/release integration and third-party dependency terms. In particular,
-BTstack and the audio codecs retain licenses distinct from the project-level
-GPL notice. Actual license texts are included by the app staging script.
+BTstack, the audio codecs and the bundled vendor setup assets retain licenses
+distinct from the project-level GPL notice. Actual license texts are included
+by the app staging script and embedded setup bundle.

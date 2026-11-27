@@ -16,6 +16,7 @@ mod driver;
 mod if820;
 mod if820_control;
 mod diagnostics;
+mod dongle_flash;
 mod if820_volume;
 mod volume_flyout;
 mod eld;
@@ -183,6 +184,7 @@ struct Ctx {
     if820_auto_connect: Arc<AtomicBool>,
     if820_retry_blocked: Arc<AtomicBool>,
     shutting_down: Arc<AtomicBool>,
+    dongle_flash: Arc<Mutex<dongle_flash::Maintenance>>,
     pipe: Arc<micpipe::MicPipeCell>,
     /// Conversational Awareness volume duck — shared so `apply_command` can
     /// restore the volume if the user turns CA off mid-duck (no end event comes).
@@ -255,10 +257,13 @@ impl Ctx {
         let dongle = self.driver_cell.lock().unwrap().as_ref().and_then(|d|d.host_status());
         let available = if820::available();
         let pair_pending = self.if820_requests.lock().unwrap().pairing();
+        let (flash_active,flash_ready)={let gate=self.dongle_flash.lock().unwrap();(gate.requested(),gate.ready())};
         let (hardware_volume, hardware_volume_sync) = if820_volume::hardware_reading(dongle.as_ref());
         let snap = {
             let mut s = self.state.lock().unwrap();
             s.if820_available = available;
+            s.dongle_flash_active=flash_active;
+            s.dongle_flash_ready=flash_ready;
             s.auto_connect = self.if820_auto_connect.load(Ordering::Relaxed);
             s.pairing = pair_pending || dongle.as_ref().is_some_and(|h| h.value["pairing"]==true);
             s.hardware_volume = hardware_volume;
@@ -275,6 +280,7 @@ impl Ctx {
                 s.mic_recording=s.connected && h.value["mic"]==true;
             }
             s.auto_mode = self.auto_mode.load(Ordering::Relaxed);
+            if flash_active { s.transport_status=if flash_ready {"USB dongle setup: audio paused"} else {"Preparing USB dongle setup"}.into(); }
             s.heart_rate_enabled=self.hr_on.load(Ordering::Relaxed);
             s.dev_name = self.dev_name.lock().unwrap().clone();
             s.clone()
@@ -1110,8 +1116,29 @@ fn hr_send(ctx:&Ctx,driver:&driver::Driver,generation:u64,data:&[u8])->bool {
 }
 fn apply_command(ctx: &Ctx, cmd: Command) {
     log(&format!("cmd received: {cmd:?}"));
+    if (ctx.dongle_flash.lock().unwrap().requested() || if820::flasher_active())
+        && !matches!(&cmd,Command::Hello{..}|Command::GetState|Command::BeginDongleFlash|Command::EndDongleFlash{..}) {
+        ctx.overlay("USB dongle setup is in progress. Wait for it to finish.");
+        ctx.push_state();return;
+    }
     match cmd {
         Command::Hello { .. } | Command::GetState => ctx.push_state(),
+        Command::BeginDongleFlash => {
+            ctx.dongle_flash.lock().unwrap().begin(Instant::now());
+            ctx.connect_requested.store(false,Ordering::Relaxed);
+            ctx.user_disconnected.store(true,Ordering::Relaxed);
+            ctx.wants_reconnect.store(false,Ordering::Relaxed);
+            *ctx.if820_requests.lock().unwrap()=Default::default();
+            ctx.push_state();
+        }
+        Command::EndDongleFlash { resume } => {
+            if !ctx.dongle_flash.lock().unwrap().end(if820::flasher_active()) {
+                ctx.overlay("The firmware helper is still running. Audio will stay paused.");
+                return;
+            }
+            if resume { queue_if820_action(ctx,if820_control::Action::Connect); }
+            else { ctx.push_state(); }
+        }
         Command::SetAnc { mode } => {
             if (1..=4).contains(&mode) {
                 if !send_control(ctx,&aap::anc_command(mode)) {return;}
@@ -1420,7 +1447,7 @@ fn wait_if820_ready(ctx: &Ctx, driver: &driver::Driver, fresh: bool) -> bool {
     let mut action_at: Option<Instant>=None;
     let mut update_at=Instant::now()-Duration::from_secs(2);
     loop {
-        if ctx.shutting_down.load(Ordering::Relaxed) || driver.should_switch()
+        if ctx.shutting_down.load(Ordering::Relaxed) || ctx.dongle_flash.lock().unwrap().requested() || if820::flasher_active() || driver.should_switch()
             || !driver.if820_alive() || !if820::available() { return false; }
         let host=driver.host_status().unwrap();
         // Before HCI readiness Stop can still cancel pending Pair/Connect; no
@@ -1531,8 +1558,22 @@ fn run_receiver(ctx: Ctx) {
     };
     loop {
         if ctx.shutting_down.load(Ordering::Relaxed) { return; }
-        let wants_dongle=driver::prefer_if820();
         if let Err(e)=if820::own_backend(true) {log(&format!("IF820 ownership: {e}"));thread::sleep(Duration::from_secs(1));continue;}
+        let helper_active=if820::flasher_active();
+        let flash_requested={
+            let mut gate=ctx.dongle_flash.lock().unwrap();
+            if gate.abandoned(Instant::now(),helper_active) {log("Dongle setup request expired; leaving audio stopped");}
+            gate.requested()
+        };
+        if flash_requested {
+            let old=ctx.driver_cell.lock().unwrap().take();
+            if let Some(old)=old {old.close_if820();ctx.hr_db.end_session();ctx.clear_link();}
+            ctx.connect_requested.store(false,Ordering::Relaxed);
+            ctx.user_disconnected.store(true,Ordering::Relaxed);
+            ctx.dongle_flash.lock().unwrap().released(Instant::now());
+            ctx.push_state();thread::sleep(Duration::from_millis(250));continue;
+        }
+        let wants_dongle=driver::prefer_if820();
         if wants_dongle {
             let mut s=ctx.state.lock().unwrap();
             s.connection_transport="if820".into();
@@ -1778,6 +1819,11 @@ fn run_receiver(ctx: Ctx) {
         let mut att_poll = Instant::now();
         let mut last_att: (i32, u32, u32, i32, u32) = (0, 0, 0, 0, 0);
         loop {
+            if ctx.dongle_flash.lock().unwrap().requested() || if820::flasher_active() {
+                driver.close_if820();ctx.hr_db.end_session();ctx.clear_link();
+                *ctx.driver_cell.lock().unwrap()=None;
+                ctx.push_state();break;
+            }
             let hr_generation = ctx.hr_retry.lock().unwrap().generation();
             if hr_readings.synchronize(hr_generation) { hr_decoder.reset(); }
             if driver.should_switch() {
@@ -2553,6 +2599,7 @@ fn main() {
         if820_auto_connect: Arc::new(AtomicBool::new(auto_connect)),
         if820_retry_blocked: Arc::new(AtomicBool::new(false)),
         shutting_down: Arc::new(AtomicBool::new(false)),
+        dongle_flash: Arc::new(Mutex::new(dongle_flash::Maintenance::default())),
         pipe,
         conv_duck: Arc::new(Mutex::new(volume::ConvDuck::default())),
         pending_rename: Arc::new(Mutex::new(None)),

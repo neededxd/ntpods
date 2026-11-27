@@ -7,10 +7,13 @@ $firmware=Join-Path $dist 'NTPods-IF820-Bridge.uf2'
 $hostExe=Join-Path $dist 'NTPods-IF820.exe'
 $firmwareHash=(Get-FileHash -LiteralPath $firmware -Algorithm SHA256).Hash.ToLowerInvariant()
 $hostHash=(Get-FileHash -LiteralPath $hostExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$cmake=Get-Content -LiteralPath (Join-Path $project 'firmware\CMakeLists.txt') -Raw
+$versionMatch=[regex]::Match($cmake,'pico_set_program_version\(ntpods_if820_bridge\s+"([0-9]+\.[0-9]+\.[0-9]+)"\)')
+if (-not $versionMatch.Success) { throw 'Bridge version is missing from CMakeLists.txt.' }
 $manifest=[ordered]@{
     schemaVersion=1
     board='ezurio-450-00185-rp2040-cyw20820'
-    version='0.1.0'
+    version=$versionMatch.Groups[1].Value
     createdUtc=[DateTime]::UtcNow.ToString('o')
     firmware=[ordered]@{file='NTPods-IF820-Bridge.uf2';sha256=$firmwareHash;family='RP2040';usbVid='CAFE';usbPid='4012'}
     host=[ordered]@{file='NTPods-IF820.exe';sha256=$hostHash;architecture='Windows x64';runtime='static'}

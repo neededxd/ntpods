@@ -266,4 +266,31 @@
   <data name="Debug_CopyFailed" xml:space="preserve"><value>No se pudo copiar el registro.</value></data>
   <data name="Debug_LiveStatus" xml:space="preserve"><value>En directo · {0} líneas · hasta 2000 líneas recientes</value></data>
   <data name="Debug_PausedStatus" xml:space="preserve"><value>Pausado · {0} líneas</value></data>
+  <data name="Firmware_Header" xml:space="preserve"><value>Firmware del adaptador USB</value></data>
+  <data name="Firmware_Open" xml:space="preserve"><value>Programar adaptador USB</value></data>
+  <data name="Firmware_Bundled" xml:space="preserve"><value>Firmware del puente incluido: {0}</value></data>
+  <data name="Firmware_Unavailable" xml:space="preserve"><value>Paquete de firmware no disponible</value></data>
+  <data name="Firmware_SettingsHint" xml:space="preserve"><value>Configura un IF820 de fábrica o actualiza su puente USB con el firmware incluido en NTPods.</value></data>
+  <data name="Firmware_Intro" xml:space="preserve"><value>Para el adaptador USB-A Ezurio Vela IF820 (450-00185). La instalación es sin conexión e incluye el firmware de radio y del puente USB. Buscar dispositivos no los modifica.</value></data>
+  <data name="Firmware_Details" xml:space="preserve"><value>Detalles del firmware</value></data>
+  <data name="Firmware_Target" xml:space="preserve"><value>Adaptador USB</value></data>
+  <data name="Firmware_Help" xml:space="preserve"><value>Si no aparece, vuelve a conectarlo normalmente y pulsa Actualizar. Para recuperarlo, mantén pulsado BOOTSEL en el IF820 al conectarlo y suéltalo cuando aparezca RPI-RP2. La recuperación necesita una identificación previamente verificada; no se puede programar una unidad RPI-RP2 desconocida. Desconecta otros dispositivos Pico/RP2040.</value></data>
+  <data name="Firmware_Refresh" xml:space="preserve"><value>Actualizar</value></data>
+  <data name="Firmware_Flash" xml:space="preserve"><value>Programar seleccionado</value></data>
+  <data name="Firmware_Close" xml:space="preserve"><value>Cerrar</value></data>
+  <data name="Firmware_Busy" xml:space="preserve"><value>La instalación está en curso. Mantén el adaptador conectado y NTPods abierto. No se puede cerrar ni cancelar hasta que termine.</value></data>
+  <data name="Firmware_SelectHint" xml:space="preserve"><value>Selecciona el adaptador correcto antes de programarlo.</value></data>
+  <data name="Firmware_Review" xml:space="preserve"><value>Seleccionado: {0}&#10;{1}&#10;Instalar firmware del puente {2}. Se interrumpirá el audio del adaptador. La configuración inicial también programa la radio Bluetooth y guarda una copia de recuperación.</value></data>
+  <data name="Firmware_Factory" xml:space="preserve"><value>Firmware de fábrica — configuración inicial</value></data>
+  <data name="Firmware_Existing" xml:space="preserve"><value>Firmware NTPods — actualización del puente</value></data>
+  <data name="Firmware_Inspecting" xml:space="preserve"><value>Verificando los archivos incluidos y buscando adaptadores USB…</value></data>
+  <data name="Firmware_NoTarget" xml:space="preserve"><value>No se encontró un adaptador compatible. Comprueba la conexión y las instrucciones de recuperación.</value></data>
+  <data name="Firmware_Preparing" xml:space="preserve"><value>Verificando los archivos y liberando la conexión de audio…</value></data>
+  <data name="Firmware_Success" xml:space="preserve"><value>Configuración del adaptador completada</value></data>
+  <data name="Firmware_Error" xml:space="preserve"><value>La configuración no se completó</value></data>
+  <data name="Firmware_Backup" xml:space="preserve"><value>Copia de recuperación: {0}</value></data>
+  <data name="Firmware_Done" xml:space="preserve"><value>La herramienta verificó el adaptador después de programarlo. Puedes cerrar esta ventana y emparejar los AirPods en NTPods.</value></data>
+  <data name="Firmware_RetryHint" xml:space="preserve"><value>Revisa el mensaje, vuelve a conectar el adaptador si es necesario y pulsa Actualizar antes de intentarlo otra vez.</value></data>
+  <data name="Firmware_Recovery" xml:space="preserve"><value>Adaptador verificado en modo recuperación — recuperar puente</value></data>
+  <data name="Firmware_ConfirmSku" xml:space="preserve"><value>Este es un adaptador USB-A Ezurio 450-00185 IF820, no una placa de desarrollo ni otra sonda.</value></data>
 </root>

@@ -62,6 +62,25 @@ foreach ($file in Get-ChildItem -LiteralPath $winuiSource -File -Recurse) {
 Copy-ChangedFile $daemon (Join-Path $dist 'ntpodsd.exe')
 foreach ($name in $runtimeNames) { Copy-ChangedFile (Join-Path $vendor ('bin\' + $name)) (Join-Path $dist $name) }
 $licenses = Join-Path $dist 'licenses'
+[IO.File]::WriteAllText((Join-Path $dist 'START-NTPods.cmd'),"@echo off`r`nstart `"`" `"%~dp0winui\ntpods-winui.exe`" --show`r`n",[Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $dist 'START-HERE.txt'),@'
+NTPods for the Ezurio 450-00185 IF820 USB dongle
+
+Extract this entire archive, then run START-NTPods.cmd.
+Keep the app files together; the executable uses the included Windows runtimes.
+
+For first-time setup, connect the dongle, open NTPods Settings and choose
+Flash USB dongle. The app includes the bridge firmware, radio firmware and
+setup tools. Follow the on-screen steps; keep the dongle plugged in throughout.
+Factory conversion saves a local backup before programming.
+
+After setup, choose Pair / re-pair AirPods in NTPods. Select NTPods IF820 Audio
+as the Windows sound output and input. Keep NTPods running for audio.
+
+This portable user-mode package does not require disabling Secure Boot or
+installing NTPods kernel drivers. Settings includes a Debug log window.
+Third-party notices are in licenses and in the embedded setup bundle.
+'@,[Text.UTF8Encoding]::new($false))
 [void](New-Item -ItemType Directory -Path $licenses -Force)
 Copy-ChangedFile (Join-Path (Split-Path -Parent $project) 'LICENSE') (Join-Path $licenses 'NTPods-GPL-3.0.txt')
 Copy-ChangedFile (Join-Path $vendor 'LICENSE-ffmpeg.txt') (Join-Path $licenses 'LICENSE-ffmpeg.txt')

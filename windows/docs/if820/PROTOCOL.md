@@ -88,6 +88,88 @@ A pairing campaign ends when the host is ready, or after 120 seconds. Authentica
 
 The host still stores dongle bonds in `%LOCALAPPDATA%\NTPods-IF820\bonds.tlv` and the selected peer in `peer.bin`. Main-app pairing does not factory-reset the AirPods or delete their pairings with other devices. The standalone panel and its cooperative ownership behavior remain available.
 
+## Bundled dongle setup and firmware maintenance
+
+Settings **Flash USB dongle** opens a separate setup window. The WinUI assembly
+embeds the bridge UF2, a frozen setup helper, PowerShell identity checks, a RAM-only
+factory-backup reader, pinned Ezurio radio firmware/programmer and their notices.
+The end-user workflow requires no Python installation, SDK or runtime download.
+The supported board is **Ezurio 450-00185**, identified in both manifests as
+`ezurio-450-00185-rp2040-cyw20820`. A factory target also requires the user's SKU
+confirmation because a generic probe or RP2040 identifier does not establish the
+board's wiring.
+
+The embedded manifest records the archive SHA-256 and every payload file's
+relative path, byte length and SHA-256. Extraction rejects traversal, duplicate
+or unexpected entries, links and incomplete payloads. The cache at
+`%LOCALAPPDATA%\NTPods\firmware\<archive-sha256>` is revalidated before use;
+modified caches are retained separately and never executed. Runtime selection
+files live under `firmware\runs` and are removed afterward. Setup does not write
+into the immutable payload directory.
+
+Firmware setup has its own named-pipe maintenance commands; these are not child
+Bluetooth commands:
+
+| App command | Meaning |
+| --- | --- |
+| `{"cmd":"begin_dongle_flash"}` | Clear pending connection work, pause reconnection and release the IF820 child while retaining main-app ownership. |
+| `{"cmd":"end_dongle_flash","resume":true}` | End maintenance after the helper exits and optionally queue Connect. `resume:false` leaves audio stopped. |
+
+Snapshots add `dongle_flash_active` and `dongle_flash_ready`, both defaulting to
+false. The UI waits up to 15 seconds for a new ready snapshot before launching
+the programmer. Readiness is published only after the receiver has stopped the
+IF820 child and released its serial ports. Ordinary device commands, transport
+changes and app shutdown are held off during setup. The helper retains
+`Local\NTPodsIF820.Flashing` and `Local\NTPodsIF820.Integrated`, so a daemon/UI
+restart cannot let another companion take the dongle. End is rejected while that
+helper remains alive. An abandoned ready request expires after 60 seconds
+without a live helper, leaving audio stopped. Successful setup requests Connect;
+after a failure the UI requests it only if audio was connected before setup.
+
+The hidden helper accepts `inspect` and `flash --target-json <selection-file>
+--sha256 <reviewed-bridge-hash>`. Inspection enumerates USB identity without
+opening a serial port or changing firmware. Its newline-delimited JSON events
+are `inspection` (firmware and candidate targets), `progress` (phase, message and
+optional byte counts), and `result` (success, message and optional backup path).
+Targets carry the application serial, USB parent instance and physical location
+paths, plus mode `ntpods`, `factory` or `bootloader`, `can_flash` and a refusal
+reason. The UI preserves the full selected identity and verifies helper firmware
+metadata against its embedded manifest. Output is drained with bounded lines
+and error text; even a protocol error does not kill a running programmer.
+
+For an existing NTPods bridge (`CAFE:4012`), setup rechecks the exact USB parent
+and PCM interface, then requests BOOTSEL by opening only PCM MI_02 at 1,200 baud.
+The RP2040 ROM (`2E8A:0003`) must appear at the same physical USB location within
+20 seconds. Its serial differs from the application serial. The helper verifies
+that serial's removable `RPI-RP2` disk and RP2040 `INFO_UF2.TXT`, then rechecks the
+firmware hash, USB identity, disk number and volume identity immediately before
+copying. The UF2 must contain ordered, nonoverlapping RP2040 flash blocks within
+the board's 2 MiB flash. Completion requires the original application serial and
+physical location to return with the NTPods PCM interface within 30 seconds.
+This confirms USB return, not audible playback or an independent flash readback.
+
+Factory setup (`3016:0008`) first saves and verifies a full RP2040 backup using
+two reads through temporary RAM firmware. It checks probe settings after reboot,
+programs the pinned radio HCI image through Ezurio's stock probe, then verifies
+normal HCI startup and controller identity. Only after those steps succeed does
+it replace the RP2040 probe with the bridge. Backups and radio-programming logs
+remain under `%LOCALAPPDATA%\NTPods\DongleBackups`. Later bridge updates do not
+repeat radio programming or alter the host's saved AirPods bonds.
+
+A verified application-to-ROM serial mapping is recorded in
+`%LOCALAPPDATA%\NTPods\if820-firmware-devices.json` before the bridge write, so a
+later physical BOOTSEL recovery can identify that dongle. An unknown cold
+BOOTSEL device remains visible but cannot be flashed from the wizard; the user
+must restore its normal mode for identification. No arbitrary drive letter or
+generic Pico bootloader is accepted. Setup uses Windows' existing USB drivers
+and does not alter Secure Boot or test-signing settings.
+
+The installed wizard completed a user-approved bridge 0.2.0 update and verified
+the returning dongle on 27 November 2026. The new wizard's complete factory
+conversion and interrupted-write recovery have automated coverage but have not
+been physically exercised. See [the validation record](VALIDATION.md) for the
+separate audio and connection checks.
+
 ## Local diagnostic viewer
 
 The main app's single-instance Debug log window follows `%LOCALAPPDATA%\NTPods\daemon.log` and `%LOCALAPPDATA%\NTPods\if820.log`, with source labels. It is accessible from the device header, Settings and tray menu even without a connected peer. It reads on a background task, starting with at most the latest 64 KiB of each file and consuming at most 64 KiB per source per poll. Files are opened with read/write/delete sharing, and the reader detects truncation and replacement. UTF-8 and incomplete lines are carried across reads; displayed lines are bounded. The UI retains at most 2,000 lines and 262,144 characters and waits for each dispatched update, preventing an unbounded UI backlog. Closing the window cancels its reader.

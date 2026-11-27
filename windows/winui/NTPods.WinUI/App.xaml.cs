@@ -159,6 +159,7 @@ public partial class App : Application
     /// the tray — the daemon stays; Quit is the full teardown.)
     public void ExitApp()
     {
+        if (Daemon.DongleFlashInProgress) { FirmwareWindow.ShowCurrent(Daemon); return; }
         try
         {
             Daemon.Shutdown();                       // tell ntpodsd to exit

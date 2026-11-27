@@ -266,4 +266,31 @@
   <data name="Debug_CopyFailed" xml:space="preserve"><value>Impossible de copier le journal.</value></data>
   <data name="Debug_LiveStatus" xml:space="preserve"><value>En direct · {0} lignes · jusqu’à 2 000 lignes récentes</value></data>
   <data name="Debug_PausedStatus" xml:space="preserve"><value>En pause · {0} lignes</value></data>
+  <data name="Firmware_Header" xml:space="preserve"><value>Micrologiciel de l’adaptateur USB</value></data>
+  <data name="Firmware_Open" xml:space="preserve"><value>Programmer l’adaptateur USB</value></data>
+  <data name="Firmware_Bundled" xml:space="preserve"><value>Micrologiciel du pont inclus : {0}</value></data>
+  <data name="Firmware_Unavailable" xml:space="preserve"><value>Paquet de micrologiciel indisponible</value></data>
+  <data name="Firmware_SettingsHint" xml:space="preserve"><value>Configurez un IF820 d’usine ou mettez à jour son pont USB avec le micrologiciel inclus dans NTPods.</value></data>
+  <data name="Firmware_Intro" xml:space="preserve"><value>Pour l’adaptateur USB-A Ezurio Vela IF820 (450-00185). La configuration hors ligne inclut les micrologiciels radio et du pont USB. La recherche d’appareils ne les modifie pas.</value></data>
+  <data name="Firmware_Details" xml:space="preserve"><value>Détails du micrologiciel</value></data>
+  <data name="Firmware_Target" xml:space="preserve"><value>Adaptateur USB</value></data>
+  <data name="Firmware_Help" xml:space="preserve"><value>Si aucun adaptateur n’apparaît, reconnectez-le normalement puis actualisez. Pour la récupération, maintenez BOOTSEL sur l’IF820 en le branchant, puis relâchez quand RPI-RP2 apparaît. Une identification déjà vérifiée est nécessaire ; un lecteur RPI-RP2 inconnu ne peut pas être programmé. Débranchez les autres appareils Pico/RP2040.</value></data>
+  <data name="Firmware_Refresh" xml:space="preserve"><value>Actualiser</value></data>
+  <data name="Firmware_Flash" xml:space="preserve"><value>Programmer la sélection</value></data>
+  <data name="Firmware_Close" xml:space="preserve"><value>Fermer</value></data>
+  <data name="Firmware_Busy" xml:space="preserve"><value>La configuration est en cours. Gardez l’adaptateur branché et NTPods ouvert. La fermeture et l’annulation sont indisponibles jusqu’à la fin.</value></data>
+  <data name="Firmware_SelectHint" xml:space="preserve"><value>Sélectionnez l’adaptateur souhaité avant de le programmer.</value></data>
+  <data name="Firmware_Review" xml:space="preserve"><value>Sélection : {0}&#10;{1}&#10;Installer le micrologiciel du pont {2}. Le son de l’adaptateur sera interrompu. La configuration initiale programme aussi la radio Bluetooth et enregistre une sauvegarde de récupération.</value></data>
+  <data name="Firmware_Factory" xml:space="preserve"><value>Micrologiciel d’usine — configuration initiale</value></data>
+  <data name="Firmware_Existing" xml:space="preserve"><value>Micrologiciel NTPods — mise à jour du pont</value></data>
+  <data name="Firmware_Inspecting" xml:space="preserve"><value>Vérification des fichiers inclus et recherche des adaptateurs USB…</value></data>
+  <data name="Firmware_NoTarget" xml:space="preserve"><value>Aucun adaptateur compatible trouvé. Vérifiez la connexion et les instructions de récupération.</value></data>
+  <data name="Firmware_Preparing" xml:space="preserve"><value>Vérification des fichiers et libération de la connexion audio…</value></data>
+  <data name="Firmware_Success" xml:space="preserve"><value>Configuration de l’adaptateur terminée</value></data>
+  <data name="Firmware_Error" xml:space="preserve"><value>La configuration n’a pas abouti</value></data>
+  <data name="Firmware_Backup" xml:space="preserve"><value>Sauvegarde de récupération : {0}</value></data>
+  <data name="Firmware_Done" xml:space="preserve"><value>L’outil a vérifié l’adaptateur après la programmation. Vous pouvez fermer cette fenêtre et jumeler les AirPods dans NTPods.</value></data>
+  <data name="Firmware_RetryHint" xml:space="preserve"><value>Consultez le message, reconnectez l’adaptateur si nécessaire, puis actualisez avant de réessayer.</value></data>
+  <data name="Firmware_Recovery" xml:space="preserve"><value>Adaptateur vérifié en mode récupération — restauration du pont</value></data>
+  <data name="Firmware_ConfirmSku" xml:space="preserve"><value>Il s’agit d’un adaptateur USB-A Ezurio 450-00185 IF820, pas d’une carte de développement ni d’une autre sonde.</value></data>
 </root>

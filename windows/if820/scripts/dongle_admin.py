@@ -6,6 +6,8 @@ is read-only. CMSIS-DAP vendor commands 25/26 follow Ezurio's dvk_probe.py.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import ctypes
 import datetime as dt
 import hashlib
 import json
@@ -173,8 +175,32 @@ def reboot_stock_probe(serial: str) -> dict:
             time.sleep(.5)
 
 
+@contextmanager
+def external_dll_search():
+    """Do not expose a frozen helper's Python DLL directory to vendor programs."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        yield
+        return
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetDllDirectoryW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p]
+    kernel.GetDllDirectoryW.restype = ctypes.c_uint32
+    kernel.SetDllDirectoryW.argtypes = [ctypes.c_wchar_p]
+    kernel.SetDllDirectoryW.restype = ctypes.c_int
+    length = kernel.GetDllDirectoryW(0, None)
+    original = ctypes.create_unicode_buffer(length + 1)
+    kernel.GetDllDirectoryW(len(original), original)
+    if not kernel.SetDllDirectoryW(None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        kernel.SetDllDirectoryW(original.value if length else None)
+
+
 def run(command: list[str]) -> str:
-    result = subprocess.run([str(x) for x in command], capture_output=True, text=True)
+    with external_dll_search():
+        result = subprocess.run([str(x) for x in command], capture_output=True, text=True,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     output = result.stdout + result.stderr
     if output:
         print(output, file=sys.stderr, end="" if output.endswith("\n") else "\n")

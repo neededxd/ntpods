@@ -61,6 +61,8 @@ public sealed class Snapshot
     [JsonPropertyName("if820_available")] public bool If820Available { get; set; }
     [JsonPropertyName("auto_connect")] public bool AutoConnect { get; set; } = true;
     [JsonPropertyName("pairing")] public bool Pairing { get; set; }
+    [JsonPropertyName("dongle_flash_ready")] public bool DongleFlashReady { get; set; }
+    [JsonPropertyName("dongle_flash_active")] public bool DongleFlashActive { get; set; }
 
     // Device metadata from the 0x1D packet (empty until it arrives). Serial is
     // sensitive — the Settings page keeps these hidden behind a reveal toggle.
@@ -191,6 +193,17 @@ public sealed class PairAirPodsCmd
 {
     [JsonPropertyName("cmd")] public string Cmd => "pair_air_pods";
     [JsonPropertyName("new_device")] public bool NewDevice { get; init; }
+}
+
+public sealed class BeginDongleFlashCmd
+{
+    [JsonPropertyName("cmd")] public string Cmd => "begin_dongle_flash";
+}
+
+public sealed class EndDongleFlashCmd
+{
+    [JsonPropertyName("cmd")] public string Cmd => "end_dongle_flash";
+    [JsonPropertyName("resume")] public bool Resume { get; init; }
 }
 
 public sealed class SetAutoConnectCmd
