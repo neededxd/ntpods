@@ -29,6 +29,7 @@ public static class AppSettings
         // session's metadata packet arrives.
         public string LastModel { get; set; } = "";
         public string ConnectionTransport { get; set; } = "auto";
+        public bool AutoConnect { get; set; } = true;
     }
 
     private static readonly object _gate = new();
@@ -121,6 +122,15 @@ public static class AppSettings
     public static string LanguageTag => Load().LanguageTag ?? "";
 
     public static string ConnectionTransport => Ipc.ConnectionPreferences.Normalize(Load().ConnectionTransport);
+
+    public static bool AutoConnect => Load().AutoConnect;
+
+    public static void SetAutoConnect(bool on)
+    {
+        var m = Load();
+        m.AutoConnect = on;
+        Save(m);
+    }
 
     public static void SetConnectionTransport(string transport)
     {

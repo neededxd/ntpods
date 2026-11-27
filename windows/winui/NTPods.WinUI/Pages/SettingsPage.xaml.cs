@@ -24,6 +24,7 @@ public sealed partial class SettingsPage : UserControl
     private bool _applyingLang;
     private bool _applyingStartup;
     private bool _applyingTransport = true;
+    private bool _applyingAutoConnect = true;
 
     public SettingsPage()
     {
@@ -44,6 +45,8 @@ public sealed partial class SettingsPage : UserControl
 
         InitLanguageCombo();
         SelectTransport(AppSettings.ConnectionTransport);
+        AutoConnectSetting.IsOn = AppSettings.AutoConnect;
+        _applyingAutoConnect = false;
         _applyingTransport = false;
     }
 
@@ -56,6 +59,14 @@ public sealed partial class SettingsPage : UserControl
                 return;
             }
     }
+
+    private void AutoConnect_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_applyingAutoConnect) return;
+        Client?.SetAutoConnect(AutoConnectSetting.IsOn);
+    }
+
+    private void Debug_Click(object sender, RoutedEventArgs e) => DebugWindow.ShowCurrent();
 
     private async void Transport_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -153,6 +164,9 @@ public sealed partial class SettingsPage : UserControl
     /// Fill the (hidden-by-default) device-info card from the 0x1D metadata.
     public void UpdateDeviceInfo(Snapshot s)
     {
+        _applyingAutoConnect = true;
+        AutoConnectSetting.IsOn = s.AutoConnect;
+        _applyingAutoConnect = false;
         TransportStatusText.Text = s.TransportStatus;
         ModelText.Text = FriendlyModel(s.Model);
         FirmwareText.Text = string.IsNullOrWhiteSpace(s.Firmware) ? "—" : s.Firmware;

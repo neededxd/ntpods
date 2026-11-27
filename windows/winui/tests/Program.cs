@@ -113,6 +113,15 @@ Require(ConnectionPreferences.Normalize("auto") == "auto" && ConnectionPreferenc
     && ConnectionPreferences.Normalize(null) == "auto", "Invalid preference did not default safely.");
 Require(Wire.ToLine(new SetHeartRateCmd { On = true }).Trim() == "{\"cmd\":\"set_heart_rate\",\"on\":true}",
     "Existing daemon command contract changed.");
+Require(Wire.ToLine(new PairAirPodsCmd()) == "{\"cmd\":\"pair_air_pods\",\"new_device\":false}\n",
+    "Re-pairing must retain the current device by default.");
+Require(Wire.ToLine(new PairAirPodsCmd { NewDevice = true }) == "{\"cmd\":\"pair_air_pods\",\"new_device\":true}\n",
+    "Pairing a different device must request discovery explicitly.");
+Require(Wire.ToLine(new SetAutoConnectCmd { On = false }) == "{\"cmd\":\"set_auto_connect\",\"on\":false}\n",
+    "Auto-connect command contract changed.");
+Require(legacy.AutoConnect && !legacy.If820Available && !legacy.Pairing, "Legacy connection-management defaults changed.");
+var managing = ((DaemonEvent.State)Wire.ParseEvent("""{"event":"state","auto_connect":false,"if820_available":true,"pairing":true}""")!).Snapshot;
+Require(!managing.AutoConnect && managing.If820Available && managing.Pairing, "Connection management snapshot contract changed.");
 Require(Wire.ToLine(new SetHeartRateOscCmd { On = true }) == "{\"cmd\":\"set_heart_rate_osc\",\"on\":true}\n"
     && Wire.ToLine(new SetHeartRateOscCmd { On = false }) == "{\"cmd\":\"set_heart_rate_osc\",\"on\":false}\n",
     "VRChat sharing command contract changed.");
@@ -135,4 +144,42 @@ if (OperatingSystem.IsWindows())
     using var afterExit = new AppInstanceGuard(scope);
     Require(afterExit.TryOwn(), "Instance guard was not released on exit.");
 }
-Console.WriteLine("WinUI IPC, hardware volume viewer, preference, bounded heart-rate freshness, VRChat sharing and instance IPC: PASS");
+// Exercise incremental reads against real files without touching installed logs.
+var testDirectory = Path.Combine(Path.GetTempPath(), "ntpods-log-tail-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(testDirectory);
+try
+{
+    var logPath = Path.Combine(testDirectory, "test.log");
+    var tail = new DiagnosticLogTail(logPath);
+    Require((await tail.ReadAsync(default)).Count == 0, "Missing logs must be harmless.");
+    await File.WriteAllTextAsync(logPath, "first\npartial", new System.Text.UTF8Encoding(false));
+    Require((await tail.ReadAsync(default)).SequenceEqual(new[] { "first" }), "Initial log read lost framing.");
+    await File.AppendAllTextAsync(logPath, " line\n", new System.Text.UTF8Encoding(false));
+    Require((await tail.ReadAsync(default)).SequenceEqual(new[] { "partial line" }), "Split log line was not joined.");
+    byte[] heart = System.Text.Encoding.UTF8.GetBytes("♥\n");
+    await using (var file = new FileStream(logPath, FileMode.Append)) await file.WriteAsync(heart.AsMemory(0, 1));
+    Require((await tail.ReadAsync(default)).Count == 0, "Partial UTF-8 must wait for its remaining bytes.");
+    await using (var file = new FileStream(logPath, FileMode.Append)) await file.WriteAsync(heart.AsMemory(1));
+    Require((await tail.ReadAsync(default)).SequenceEqual(new[] { "♥" }), "UTF-8 split corrupted a log character.");
+    await tail.SkipExistingAsync(default);
+    Require((await tail.ReadAsync(default)).Count == 0, "Clear view replayed old logs.");
+    await File.WriteAllTextAsync(logPath, "new\n", new System.Text.UTF8Encoding(false));
+    Require((await tail.ReadAsync(default)).SequenceEqual(new[] { "new" }), "Truncated log did not resume.");
+    await File.WriteAllTextAsync(logPath, "replacement after rapid truncate and regrow\n", new System.Text.UTF8Encoding(false));
+    Require((await tail.ReadAsync(default)).SequenceEqual(new[] { "replacement after rapid truncate and regrow" }), "Rewritten log retained an old offset.");
+    await File.WriteAllTextAsync(logPath, new string('x', 100_000) + "\nlast\n", new System.Text.UTF8Encoding(false));
+    var bounded = await tail.ReadAsync(default);
+    Require(bounded.SequenceEqual(new[] { "last" }), "Large log tail retained an oversized partial line.");
+    var buffer = new DiagnosticLogBuffer();
+    buffer.Add("test", Enumerable.Repeat(new string('x', 4096), 3000));
+    Require(buffer.Count <= DiagnosticLogBuffer.MaxLines && buffer.ToString().Length <= DiagnosticLogBuffer.MaxCharacters,
+        "Debug history grew beyond its bounds.");
+    buffer.Clear();
+    Require(buffer.Count == 0 && buffer.ToString() == "", "Clear view retained displayed log data.");
+    using var cancelled = new CancellationTokenSource();
+    cancelled.Cancel();
+    try { await tail.ReadAsync(cancelled.Token); throw new Exception("Cancelled log read continued."); }
+    catch (OperationCanceledException) { }
+}
+finally { File.Delete(Path.Combine(testDirectory, "test.log")); Directory.Delete(testDirectory); }
+Console.WriteLine("WinUI IPC, connection management, bounded log tails, hardware volume, heart rate, VRChat sharing and instance IPC: PASS");

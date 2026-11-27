@@ -5,11 +5,26 @@ adds an alternative transport through the Ezurio Vela IF820 USB-A dongle so the
 main app can use audio, device controls and heart-rate monitoring with Secure
 Boot enabled and Windows' built-in USB audio/serial drivers.
 
+The development fork is [neededxd/ntpods](https://github.com/neededxd/ntpods),
+branch `feature/if820-user-mode`; upstream remains `arctumn/ntpods`.
+
 ## Scope
 
 - Keeps the upstream `windows/daemon`, `windows/ipc` and `windows/winui` layout.
 - Adds Automatic / IF820 / Windows Bluetooth selection, a child-process and
   raw AACP/ATT bridge, and cooperative ownership with the standalone companion.
+- Brings Pair / re-pair, Connect, Restore audio, Disconnect / Stop retries,
+  Windows sound settings and a persistent IF820 automatic-connection preference
+  into the main app. Pairing requires an explicit confirmation, replaces the
+  dongle bond and has a 120-second deadline. Separate dialog actions retain and
+  re-pair the current device, or discover a different pair. Authentication rejection
+  pauses retries instead of repeatedly restarting the companion; Stop cancels
+  pending lifecycle work. Disabling automatic connection leaves active audio alone.
+- Adds a single live Debug log window reachable from the device header, Settings
+  and tray, with pause/resume, clear view, copy and auto-scroll. Asynchronous file
+  readers handle rotation/truncation and bound the visible tail. A separate
+  structured host diagnostic queue and rotating `if820.log` preserve audio/control
+  priority. No logs are uploaded automatically.
 - Handles battery/device metadata, microphone control, fresh/stale heart-rate
   display, history flush on shutdown and a single main-app instance.
 - Adds a separate, default-off VRChat OSC heart-rate chatbox toggle, with paced
@@ -41,6 +56,18 @@ AirPods feature was physically exercised. Hearing-assistance enablement,
 extended calls/workouts, sleep/resume and repeated unplug/replug remain unverified.
 Head gestures and a selectable low-latency mode are proposals only; see
 [their feasibility notes](FUTURE-FEATURES.md).
+
+The main app currently auto-selects exactly one complete IF820 USB interface pair;
+multiple dongles and manual COM-port selection are unsupported. The standalone
+panel remains available and yields ownership while the main daemon runs. The new
+connection lifecycle and diagnostic reader have automated regression coverage;
+consult the validation record for which main-app workflows were also checked live.
+
+Debug log reads `%LOCALAPPDATA%\NTPods\daemon.log` and `if820.log`, retaining at
+most 2,000 lines / 262,144 characters in the viewer. Clear view does not delete
+files. `if820.log` rotates at 2 MiB with one backup; existing `daemon.log` retention
+is unchanged and its contents can include device identifiers, raw feature packets
+or sensor-related diagnostics. Review copied logs before sharing them.
 
 The volume-synchronization path has native firmware/host and daemon regression
 coverage. With firmware 0.2.0 installed, the user confirmed bidirectional volume

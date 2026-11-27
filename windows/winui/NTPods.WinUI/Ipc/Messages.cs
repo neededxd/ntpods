@@ -58,6 +58,9 @@ public sealed class Snapshot
     [JsonPropertyName("heart_rate_age_ms")] public long HeartRateAgeMs { get; set; } = -1;
     [JsonPropertyName("heart_rate_osc_enabled")] public bool HeartRateOscEnabled { get; set; }
     [JsonPropertyName("heart_rate_osc_state")] public string HeartRateOscState { get; set; } = "disabled";
+    [JsonPropertyName("if820_available")] public bool If820Available { get; set; }
+    [JsonPropertyName("auto_connect")] public bool AutoConnect { get; set; } = true;
+    [JsonPropertyName("pairing")] public bool Pairing { get; set; }
 
     // Device metadata from the 0x1D packet (empty until it arrives). Serial is
     // sensitive — the Settings page keeps these hidden behind a reveal toggle.
@@ -181,6 +184,18 @@ public sealed class SetHeartRateCmd
 public sealed class SetHeartRateOscCmd
 {
     [JsonPropertyName("cmd")] public string Cmd => "set_heart_rate_osc";
+    [JsonPropertyName("on")] public bool On { get; init; }
+}
+
+public sealed class PairAirPodsCmd
+{
+    [JsonPropertyName("cmd")] public string Cmd => "pair_air_pods";
+    [JsonPropertyName("new_device")] public bool NewDevice { get; init; }
+}
+
+public sealed class SetAutoConnectCmd
+{
+    [JsonPropertyName("cmd")] public string Cmd => "set_auto_connect";
     [JsonPropertyName("on")] public bool On { get; init; }
 }
 

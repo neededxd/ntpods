@@ -2,6 +2,7 @@
 // AirPods framing and ASC adapted from han-um/USBPods and librepods.
 #include "aacp_mic_dec.h"
 #include "../audio_bridge.h"
+#include "../external_control.h"
 #include <aacdecoder_lib.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,7 +26,7 @@ bool aacp_mic_dec_decode(const uint8_t *au,uint16_t size){
  if(!info||info->sampleRate!=48000||info->numChannels!=1||info->frameSize!=480){errors++;return false;}
  decoded++;return audio_bridge_send(2,pcm,(uint16_t)(info->frameSize*sizeof(INT_PCM)));
 }
-void aacp_mic_dec_report(void){printf("[MIC] decoded=%u errors=%u\n",decoded,errors);}
+void aacp_mic_dec_report(void){printf("[MIC] decoded=%u errors=%u\n",decoded,errors);external_control_diagnostic("MIC decoded=%u errors=%u",decoded,errors);}
 void aacp_mic_dec_reset_stats(void){decoded=errors=0;}
 uint32_t aacp_mic_pcm_read(int16_t *dst,uint32_t count){(void)dst;(void)count;return 0;}
 void aacp_mic_pcm_reset(void){audio_bridge_reset_mic();if(decoder)aacDecoder_SetParam(decoder,AAC_TPDEC_CLEAR_BUFFER,1);}

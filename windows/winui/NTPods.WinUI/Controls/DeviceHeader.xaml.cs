@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using NTPods.WinUI.Ipc;
 using NTPods.WinUI.Services;
 using Microsoft.UI.Xaml;
@@ -20,6 +21,8 @@ public sealed partial class DeviceHeader : UserControl
     // detected model actually changes (snapshots arrive several times a second).
     private string? _artFamily;
     private bool _usesDongle;
+    private bool _isConnected;
+    private bool _pairDialogOpen;
 
     public DeviceHeader()
     {
@@ -30,6 +33,7 @@ public sealed partial class DeviceHeader : UserControl
     public void Update(Snapshot s)
     {
         _usesDongle = s.ConnectionTransport == "if820";
+        _isConnected = s.Connected;
         // Don't clobber the name while the user is editing it.
         if (NameEdit.Visibility != Visibility.Visible)
             DeviceName.Text = string.IsNullOrWhiteSpace(s.DevName) ? "NTPods" : s.DevName;
@@ -65,7 +69,10 @@ public sealed partial class DeviceHeader : UserControl
         // true forever, so keying Repair off it alone hid the button exactly when it
         // was needed, and the only way to surface it was to turn Bluetooth off.
         RenameBtn.Visibility = s.Connected ? Visibility.Visible : Visibility.Collapsed;
-        DisconnectButton.Visibility = s.Connected ? Visibility.Visible : Visibility.Collapsed;
+        DisconnectButton.Visibility = s.Connected || _usesDongle ? Visibility.Visible : Visibility.Collapsed;
+        DisconnectButton.Label = Localize.Get(s.Connected ? "HeaderDisconnectBtn_Text" : "Connection_Stop");
+        PairButton.Visibility = _usesDongle ? Visibility.Visible : Visibility.Collapsed;
+        PairButton.IsEnabled = s.If820Available && !s.Pairing;
         RepairButton.Visibility = (!s.Connected || s.LinkStale) ? Visibility.Visible : Visibility.Collapsed;
         // "Restore audio" is the opposite case to Repair: the session is fine, the
         // sound is not. Only useful while connected.
@@ -81,6 +88,41 @@ public sealed partial class DeviceHeader : UserControl
     private void Repair_Click(object sender, RoutedEventArgs e) => Client?.RepairConnection();
 
     private void RebuildAudio_Click(object sender, RoutedEventArgs e) => Client?.RebuildAudio();
+
+    private async void Pair_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pairDialogOpen || Client is null) return;
+        _pairDialogOpen = true;
+        var client = Client;
+        bool wasConnected = _isConnected;
+        try
+        {
+            // Stop automatic attempts before the user opens the case: they can
+            // otherwise consume the AirPods' pairing window before confirmation.
+            client.Disconnect();
+            await Task.Delay(500);
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = Localize.Get("PairAirPods_Title"),
+                Content = new TextBlock { Text = Localize.Get("PairAirPods_Instructions"), TextWrapping = TextWrapping.Wrap },
+                PrimaryButtonText = Localize.Get("PairAirPods_Confirm"),
+                SecondaryButtonText = Localize.Get("PairAirPods_Different"),
+                CloseButtonText = Localize.Get("PairAirPods_Cancel"),
+                DefaultButton = ContentDialogButton.Close,
+                RequestedTheme = ActualTheme,
+            };
+            var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.Primary) client.PairAirPods(newDevice: false);
+            else if (result == ContentDialogResult.Secondary) client.PairAirPods(newDevice: true);
+            else if (wasConnected && _usesDongle) client.Connect();
+        }
+        finally { _pairDialogOpen = false; }
+    }
+
+    private void Debug_Click(object sender, RoutedEventArgs e) => DebugWindow.ShowCurrent();
+    private async void SoundSettings_Click(object sender, RoutedEventArgs e)
+        => await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:sound"));
 
     // ---- Rename ------------------------------------------------------------
 

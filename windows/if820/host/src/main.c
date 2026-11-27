@@ -48,16 +48,17 @@ static volatile LONG input_quit;
 static DWORD startup_time;
 static bool controller_started;
 extern bool host_hci_transport_failed(void);
+#define SETUP_LOG(...) do { printf(__VA_ARGS__); external_control_diagnostic(__VA_ARGS__); } while(0)
 // Diagnose controller/link setup without dumping audio, link keys or payloads.
 static void diagnostic_packet(uint8_t type,uint8_t incoming,uint8_t *packet,uint16_t len){
- if(type==HCI_COMMAND_DATA_PACKET && len>=3) printf("HCI command 0x%04x\n",little_endian_read_16(packet,0));
+ if(type==HCI_COMMAND_DATA_PACKET && len>=3) SETUP_LOG("HCI command 0x%04x\n",little_endian_read_16(packet,0));
  if(type==HCI_EVENT_PACKET && incoming && len>=2){
-  if(packet[0]==HCI_EVENT_COMMAND_STATUS && len>=6) printf("HCI command status 0x%04x = 0x%02x\n",little_endian_read_16(packet,4),packet[2]);
-  else if(packet[0]==HCI_EVENT_CONNECTION_COMPLETE && len>=5) printf("HCI connection status=0x%02x handle=0x%04x\n",packet[2],little_endian_read_16(packet,3));
-  else if(packet[0]==HCI_EVENT_AUTHENTICATION_COMPLETE && len>=5) printf("HCI authentication status=0x%02x\n",packet[2]);
-  else if(packet[0]==HCI_EVENT_USER_CONFIRMATION_REQUEST) puts("HCI pairing confirmation requested");
-  else if(packet[0]==HCI_EVENT_SIMPLE_PAIRING_COMPLETE && len>=3) printf("HCI pairing result=0x%02x\n",packet[2]);
-  else if(packet[0]==HCI_EVENT_DISCONNECTION_COMPLETE && len>=6) printf("HCI disconnection reason=0x%02x\n",packet[5]);
+  if(packet[0]==HCI_EVENT_COMMAND_STATUS && len>=6) SETUP_LOG("HCI command status 0x%04x = 0x%02x\n",little_endian_read_16(packet,4),packet[2]);
+  else if(packet[0]==HCI_EVENT_CONNECTION_COMPLETE && len>=5) SETUP_LOG("HCI connection status=0x%02x handle=0x%04x\n",packet[2],little_endian_read_16(packet,3));
+  else if(packet[0]==HCI_EVENT_AUTHENTICATION_COMPLETE && len>=5) SETUP_LOG("HCI authentication status=0x%02x\n",packet[2]);
+  else if(packet[0]==HCI_EVENT_USER_CONFIRMATION_REQUEST) SETUP_LOG("HCI pairing confirmation requested\n");
+  else if(packet[0]==HCI_EVENT_SIMPLE_PAIRING_COMPLETE && len>=3) SETUP_LOG("HCI pairing result=0x%02x\n",packet[2]);
+  else if(packet[0]==HCI_EVENT_DISCONNECTION_COMPLETE && len>=6) SETUP_LOG("HCI disconnection reason=0x%02x\n",packet[5]);
  }
 }
 static void diagnostic_message(int level,const char *format,va_list arguments){
@@ -71,11 +72,12 @@ static void status(void){
  ntpods_telemetry s;aacp_get_telemetry(&s);
  heart_rate_status hr=heart_rate_get_status(btstack_run_loop_get_time_ms());
  bd_addr_t local;gap_local_bd_addr(local);char local_text[18];snprintf(local_text,sizeof(local_text),"%s",bd_addr_to_str(local));
- external_control_printf("@NTPODS {\"event\":\"status\",\"protocol\":1,\"firmware\":\"ntpods-if820-0.1.0\",\"connected\":%s,\"aacp\":%s,\"mic\":%s,\"anc\":%d,\"left\":%d,\"right\":%d,\"case\":%d,\"hci_ready\":%s,\"playback\":%s,\"bt_streaming\":%s,\"bt_volume\":%d,\"volume_sync\":\"%s\",\"volume_epoch\":%u,\"volume_seq\":%u,\"audio_bridge\":%s,\"heart_rate_enabled\":%s,\"heart_rate\":%d,\"heart_rate_confidence\":%d,\"heart_rate_age_ms\":%d,\"heart_rate_state\":\"%s\",\"external_controls\":%s,\"mic_auto\":%s,\"mic_manual\":%s,\"peer_address\":\"%s\",\"local_address\":\"%s\",\"device_name\":\"AirPods\",\"att_ready\":%s,\"att_registered\":%s,\"att_incoming\":%u,\"att_error\":%u,\"control_drops\":%u}\n",
+ external_control_printf("@NTPODS {\"event\":\"status\",\"protocol\":1,\"firmware\":\"ntpods-if820-0.1.0\",\"connected\":%s,\"aacp\":%s,\"mic\":%s,\"anc\":%d,\"left\":%d,\"right\":%d,\"case\":%d,\"hci_ready\":%s,\"playback\":%s,\"bt_streaming\":%s,\"bt_volume\":%d,\"volume_sync\":\"%s\",\"volume_epoch\":%u,\"volume_seq\":%u,\"audio_bridge\":%s,\"heart_rate_enabled\":%s,\"heart_rate\":%d,\"heart_rate_confidence\":%d,\"heart_rate_age_ms\":%d,\"heart_rate_state\":\"%s\",\"external_controls\":%s,\"mic_auto\":%s,\"mic_manual\":%s,\"peer_address\":\"%s\",\"local_address\":\"%s\",\"device_name\":\"AirPods\",\"att_ready\":%s,\"att_registered\":%s,\"att_incoming\":%u,\"att_error\":%u,\"control_drops\":%u,\"auth_error\":%u,\"retry_blocked\":%s,\"pairing\":%s,\"pairing_timed_out\":%s,\"diagnostic_drops\":%u}\n",
  get_a2dp_connected_flag()?"true":"false",aacp_session_ready()?"true":"false",aacp_mic_active()?"true":"false",s.anc,s.left,s.right,s.case_level,hci_ready?"true":"false",playback_active?"true":"false",check_is_streaming()?"true":"false",get_bt_confirmed_volume(),volume_sync_phase(),volume_sync_epoch(),volume_sync_sequence(),audio_bridge_alive()&&bridge_seen?"true":"false",
  hr.enabled?"true":"false",hr.bpm,hr.confidence,hr.age_ms,hr.state,
  external_control_enabled()?"true":"false",mic_automatic?"true":"false",mic_manual?"true":"false",bd_addr_to_str(*get_device_addr()),local_text,
- att_bridge_ready()?"true":"false",att_bridge_registered()?"true":"false",att_bridge_incoming(),att_bridge_error(),external_control_drops());
+ att_bridge_ready()?"true":"false",att_bridge_registered()?"true":"false",att_bridge_incoming(),att_bridge_error(),external_control_drops(),
+ host_peer_auth_error(),host_peer_retry_blocked()?"true":"false",host_peer_pairing()?"true":"false",host_peer_pairing_timed_out()?"true":"false",external_control_diagnostic_drops());
 }
 static bool set_volume_profile(uint8_t mode,uint32_t nonce){
  uint8_t data[8]={1,mode,0,0};little_endian_store_32(data,4,nonce);return audio_bridge_send(7,data,sizeof(data));
@@ -100,9 +102,10 @@ static void handle_command(const char *line){
  case NTPODS_HEART_RATE:if(external_control_enabled()){ack("heart_rate",false,"Heart rate is owned by the NTPods app");break;}heart_rate_set_enabled(command.enabled);ack("heart_rate",true,"");status();break;
  case NTPODS_RAW_SEND:{ack_channel=command.att?"att":"aacp";bool ok=external_control_enabled()&&(command.att?att_bridge_send(command.data,command.size):aacp_send_control(command.data,command.size));ack("raw_send",ok,ok?"":"Control channel unavailable, packet exceeds MTU, or queue full");break;}
  case NTPODS_MIC_MODE:mic_automatic=command.automatic;mic_manual=command.manual;update_microphone();ack("mic_mode",true,"");status();break;
- case NTPODS_DISCONNECT:if(hci_ready){a2dp_source_disconnect_peer();ack("disconnect",true,"");}else ack("disconnect",false,"Bluetooth controller not ready");break;
- case NTPODS_PAIR:if(hci_ready){avdtp_disconnect_and_scan();ack("pair",true,"");}else ack("pair",false,"Bluetooth controller not ready");break;
- case NTPODS_RECONNECT:if(hci_ready){a2dp_source_reconnect();ack("reconnect",true,"");}else ack("reconnect",false,"Bluetooth controller not ready");break;
+ case NTPODS_DISCONNECT:if(hci_ready){a2dp_source_disconnect_peer();external_control_diagnostic("Connection stopped by user");ack("disconnect",true,"");status();}else ack("disconnect",false,"Bluetooth controller not ready");break;
+ case NTPODS_PAIR:if(hci_ready){avdtp_disconnect_and_scan();ack("pair",true,"");status();}else ack("pair",false,"Bluetooth controller not ready");break;
+ case NTPODS_REPAIR_PAIRING:if(hci_ready){a2dp_source_repair_pairing();ack("repair_pairing",true,"");status();}else ack("repair_pairing",false,"Bluetooth controller not ready");break;
+ case NTPODS_RECONNECT:if(hci_ready){a2dp_source_reconnect();external_control_diagnostic("Reconnect requested by user");ack("reconnect",true,"");status();}else ack("reconnect",false,"Bluetooth controller not ready");break;
  default:break;
  }
 }
@@ -111,12 +114,13 @@ static void hci_handler(uint8_t packet_type,uint16_t channel,uint8_t *packet,uin
 static BOOL WINAPI control_handler(DWORD type){if(type==CTRL_C_EVENT||type==CTRL_CLOSE_EVENT||type==CTRL_BREAK_EVENT){InterlockedExchange(&input_quit,1);return TRUE;}return FALSE;}
 static void poll_main(btstack_timer_source_t *timer){
  heart_rate_poll(btstack_run_loop_get_time_ms());
+ host_peer_poll(btstack_run_loop_get_time_ms(),aacp_session_ready());
  bridge_frame frame;for(unsigned i=0;i<64&&audio_bridge_pop(&frame);i++){
   bridge_seen=true;
   if(frame.type==1){if(playback_active&&volume_sync_playback_allowed())audio_slot_push_samples((const int16_t*)frame.data,frame.size/4);}
   else if(frame.type==3){bool play=frame.data[0]!=0,mic=frame.data[1]!=0;playback_active=play;set_usb_streaming(play);if(mic!=mic_active){mic_active=mic;update_microphone();}status();}
   else if(frame.type==8)volume_sync_profile_status(frame.data,frame.size,btstack_run_loop_get_time_ms());
-  else if(frame.type==6 && (playback_active||mic_active)) printf("[USB] mic_underruns=%u playback_drops=%u uart_overruns=%u mic_drops=%u\n",little_endian_read_32(frame.data,0),little_endian_read_32(frame.data,4),little_endian_read_32(frame.data,8),little_endian_read_32(frame.data,12));
+  else if(frame.type==6 && (playback_active||mic_active)) SETUP_LOG("[USB] mic_underruns=%u playback_drops=%u uart_overruns=%u mic_drops=%u\n",little_endian_read_32(frame.data,0),little_endian_read_32(frame.data,4),little_endian_read_32(frame.data,8),little_endian_read_32(frame.data,12));
  }
  char line[NTPODS_COMMAND_MAX];bool have;unsigned handled=0;do{EnterCriticalSection(&input_lock);have=command_count!=0;if(have){strcpy(line,commands[command_head]);command_head=(command_head+1)%32;command_count--;}LeaveCriticalSection(&input_lock);if(have)handle_command(line);}while(have&&++handled<4);
  volume_sync_poll(btstack_run_loop_get_time_ms());
@@ -160,7 +164,7 @@ static int codec_self_test(void){
  if(!aacp_mic_dec_init())return 12;puts("AAC-ELD stereo and AirPods microphone encode/decode fixtures: PASS");return 0;
 }
 int main(int argc,char **argv){
- const char *hci_port=NULL,*audio_port=NULL;bool self_test=false,external=false;for(int i=1;i<argc;i++){if(!strcmp(argv[i],"--self-test")||!strcmp(argv[i],"-self-test"))self_test=true;else if(!strcmp(argv[i],"--external-controls"))external=true;else if(!strcmp(argv[i],"--hci-port")&&i+1<argc)hci_port=argv[++i];else if(!strcmp(argv[i],"--audio-port")&&i+1<argc)audio_port=argv[++i];else{fprintf(stderr,"Usage: NTPods-IF820.exe --hci-port COMx --audio-port COMy [--external-controls] | --self-test\n");return 2;}}
+ const char *hci_port=NULL,*audio_port=NULL;bool self_test=false,external=false,idle=false;for(int i=1;i<argc;i++){if(!strcmp(argv[i],"--self-test")||!strcmp(argv[i],"-self-test"))self_test=true;else if(!strcmp(argv[i],"--external-controls"))external=true;else if(!strcmp(argv[i],"--idle"))idle=true;else if(!strcmp(argv[i],"--hci-port")&&i+1<argc)hci_port=argv[++i];else if(!strcmp(argv[i],"--audio-port")&&i+1<argc)audio_port=argv[++i];else{fprintf(stderr,"Usage: NTPods-IF820.exe --hci-port COMx --audio-port COMy [--external-controls] [--idle] | --self-test\n");return 2;}}
  setvbuf(stdout,NULL,_IONBF,0);
  if(self_test){
   int result=audio_bridge_self_test();
@@ -170,6 +174,9 @@ int main(int argc,char **argv){
   if(!result)result=aacp_self_test();
   if(!result)result=heart_rate_self_test();
   ntpods_command command;
+  assert(ntpods_parse_command("{\"cmd\":\"repair_pairing\",\"id\":99}",&command)&&command.kind==NTPODS_REPAIR_PAIRING&&command.id==99);
+  assert(!ntpods_parse_command("{\"cmd\":\"repair_pairing\",\"enabled\":true}",&command));
+  assert(ntpods_parse_command("{\"cmd\":\"pair\"}",&command)&&command.kind==NTPODS_PAIR);
   assert(ntpods_parse_command("{\"cmd\":\"anc\",\"mode\":4}",&command)&&command.mode==4);
   assert(!ntpods_parse_command("{\"cmd\":\"anc\",\"mode\":9}",&command));
   assert(ntpods_parse_command("{\"cmd\":\"heart_rate\",\"enabled\":true}",&command)&&command.kind==NTPODS_HEART_RATE&&command.enabled);
@@ -193,6 +200,8 @@ int main(int argc,char **argv){
  const btstack_tlv_t *tlv_impl=btstack_tlv_windows_init_instance(&tlv,tlv_path);btstack_tlv_set_instance(tlv_impl,&tlv);hci_transport_config_uart_t config={HCI_TRANSPORT_CONFIG_UART,3000000,0,0,hci_device};snprintf(hci_device,sizeof(hci_device),"\\\\.\\%s",hci_port);
  const hci_transport_t *transport=hci_transport_h4_instance(btstack_uart_block_windows_instance());hci_init(transport,&config);hci_set_link_key_db(btstack_link_key_db_tlv_get_instance(tlv_impl,&tlv));hci_events.callback=hci_handler;hci_add_event_handler(&hci_events);gap_set_local_name("NTPods IF820");gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);gap_discoverable_control(0);gap_connectable_control(1);
  if(!external_control_start(external)){audio_bridge_close();timeEndPeriod(1);return 5;}
+ host_peer_set_startup_enabled(!idle);
+ external_control_diagnostic("IF820 companion started (%s)",idle?"waiting for connection command":"automatic connection");
  const volume_sync_ops volume_ops={bt_volume_send_remote,set_volume_profile,NULL,volume_event,volume_boundary};volume_sync_init(&volume_ops);
  heart_rate_init(aacp_send_control);audio_slot_queue_init();input_thread=CreateThread(NULL,0,read_commands,NULL,0,NULL);if(!input_thread){external_control_stop();audio_bridge_close();return 5;}startup_time=GetTickCount();btstack_run_loop_set_timer_handler(&main_timer,poll_main);btstack_run_loop_set_timer(&main_timer,4);btstack_run_loop_add_timer(&main_timer);btstack_main(0,NULL);btstack_run_loop_execute();
  audio_bridge_close();hci_close();btstack_tlv_windows_deinit(&tlv);external_control_stop();CancelSynchronousIo(input_thread);WaitForSingleObject(input_thread,1000);CloseHandle(input_thread);DeleteCriticalSection(&input_lock);timeEndPeriod(1);return 0;

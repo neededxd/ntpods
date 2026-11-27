@@ -11,6 +11,9 @@
 #include "btstack_hci.h"
 #include "btstack_avdtp_source.h"
 #include "../pico_w_led.h"
+#include "../connection_guard.h"
+#include "../pairing_policy.h"
+#include "../external_control.h"
 
 
 #define A2DP_SOURCE_DEMO_INQUIRY_DURATION_1280MS 12
@@ -23,7 +26,8 @@ static bd_addr_t device_addr_list[2];
 
 static bool scan_active = true;
 static bool controller_ready = false;
-static bool connection_allowed = true;
+static bool peer_was_ready = false;
+static connection_guard connection={.allowed=true};
 static btstack_timer_source_t reconnect_timer;
 static bool slot_mac_valid(const uint8_t mac[6]);
 
@@ -31,14 +35,14 @@ static bool slot_mac_valid(const uint8_t mac[6]);
 // Retry the saved peer on boot and after link loss for normal plug-and-play use.
 // This timer runs in BTstack context; do not sleep or rescan for other peers.
 static void reconnect_saved_peer(btstack_timer_source_t *timer) {
-    if (!connection_allowed || !controller_ready || scan_active || !slot_mac_valid(device_addr)) return;
+    if (!connection.allowed || !controller_ready || scan_active || !slot_mac_valid(device_addr)) return;
     if (!get_a2dp_connected_flag()) avdtp_source_establish_stream();
     btstack_run_loop_set_timer(timer, 10000);
     btstack_run_loop_add_timer(timer);
 }
 
 static void schedule_saved_peer_reconnect(uint32_t delay_ms) {
-    if (!connection_allowed) return;
+    if (!connection.allowed) return;
     btstack_run_loop_remove_timer(&reconnect_timer);
     btstack_run_loop_set_timer_handler(&reconnect_timer, reconnect_saved_peer);
     btstack_run_loop_set_timer(&reconnect_timer, delay_ms);
@@ -59,9 +63,11 @@ bd_addr_t * get_device_addr_from_list(uint8_t i){
 }
 
 void gap_start_scanning(void){
-    connection_allowed = true;
+    connection_guard_start(&connection,true,btstack_run_loop_get_time_ms());
+    gap_connectable_control(1);
     btstack_run_loop_remove_timer(&reconnect_timer);
     printf("Start scanning...\n");
+    external_control_diagnostic("Pairing: searching for AirPods (120-second limit)");
     gap_inquiry_start(A2DP_SOURCE_DEMO_INQUIRY_DURATION_1280MS);
     scan_active = true;
     set_led_mode_off();
@@ -69,11 +75,57 @@ void gap_start_scanning(void){
 }
 
 void host_peer_connection_enabled(bool enabled) {
-    connection_allowed=enabled;
+    gap_connectable_control(enabled?1:0);
     btstack_run_loop_remove_timer(&reconnect_timer);
-    if (!enabled) { scan_active=false; gap_inquiry_stop(); }
-    else if (slot_mac_valid(device_addr)) { scan_active=false; schedule_saved_peer_reconnect(10); }
+    if (!enabled) { connection_guard_stop(&connection);scan_active=false;gap_inquiry_stop(); }
+    else if (slot_mac_valid(device_addr)) { connection_guard_start(&connection,false,btstack_run_loop_get_time_ms());scan_active=false;gap_inquiry_stop();schedule_saved_peer_reconnect(10); }
     else gap_start_scanning();
+}
+
+void host_peer_repair_pairing(void) {
+    if(!slot_mac_valid(device_addr)) { gap_start_scanning();return; }
+    // Preserve the selected address: re-pairing does not depend on inquiry
+    // visibility or an advertised name, and a rejected handshake remains
+    // recoverable after restarting the host.
+    gap_drop_link_key_for_bd_addr(device_addr);
+    connection_guard_start(&connection,true,btstack_run_loop_get_time_ms());
+    scan_active=false;
+    gap_inquiry_stop();
+    gap_connectable_control(1);
+    schedule_saved_peer_reconnect(10);
+    set_led_mode_off();
+    set_led_mode_pairing();
+    external_control_diagnostic("Re-pairing selected AirPods directly (120-second limit); local bond removed");
+}
+
+void host_peer_set_startup_enabled(bool enabled) { connection=(connection_guard){.allowed=enabled};scan_active=false;gap_connectable_control(enabled?1:0); }
+uint8_t host_peer_auth_error(void) { return connection.auth_error; }
+bool host_peer_retry_blocked(void) { return connection.retry_blocked; }
+bool host_peer_pairing(void) { return connection.pairing; }
+bool host_peer_pairing_timed_out(void) { return connection.pairing_timed_out; }
+bool host_peer_connection_allowed(void) { return connection.allowed; }
+void host_peer_poll(uint32_t now,bool ready) {
+    if(ready&&!peer_was_ready&&slot_mac_valid(device_addr)) {
+        bd_addr_t saved;
+        uint8_t slot=read_uint8_last_flash();
+        if(slot==1)read_slot1_mac(saved);else read_slot2_mac(saved);
+        if(bd_addr_cmp(saved,device_addr)!=0) {
+            bool persisted=slot==1?write_slot1_mac(device_addr):write_slot2_mac(device_addr);
+            external_control_diagnostic("Connected AirPods selection %s",persisted?"saved":"could not be saved");
+        }
+    }
+    peer_was_ready=ready;
+    if(connection_guard_poll(&connection,now,ready)) {
+        external_control_diagnostic("Pairing timed out; automatic attempts stopped");
+        a2dp_source_disconnect_peer();
+    }
+}
+static void authentication_result(uint8_t status) {
+    if(!connection_guard_auth(&connection,status))return;
+    // Cancel AACP retry timers and incoming-page acceptance too. Merely removing
+    // the saved-peer timer would leave another profile able to retrigger auth.
+    a2dp_source_disconnect_peer();
+    external_control_diagnostic("Authentication refused (0x%02x); automatic attempts stopped",status);
 }
 
 
@@ -88,13 +140,11 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
     uint32_t cod;
     bool is_airpods;
 
-    // Service Class: Rendering | Audio, Major Device Class: Audio
-    const uint32_t bluetooth_speaker_cod = 0x200000 | 0x040000 | 0x000400;
-
     switch (hci_event_packet_get_type(packet)){
         case  BTSTACK_EVENT_STATE:
             if (btstack_event_state_get_state(packet) != HCI_STATE_WORKING) return;
             controller_ready = true;
+            if(!connection.allowed)break;
             if (!slot_mac_valid(device_addr)) {
                 gap_start_scanning();
             } else {
@@ -107,13 +157,36 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             if (!scan_active && slot_mac_valid(device_addr)) schedule_saved_peer_reconnect(3000);
             break;
 
+        case HCI_EVENT_CONNECTION_COMPLETE:
+            if(size<13||hci_event_connection_complete_get_status(packet)!=0||connection.allowed)break;
+            hci_event_connection_complete_get_bd_addr(packet,address);
+            if(bd_addr_cmp(address,device_addr)==0) {
+                gap_disconnect(hci_event_connection_complete_get_connection_handle(packet));
+                external_control_diagnostic("Discarded late Bluetooth connection after Stop");
+            }
+            break;
+
+        case HCI_EVENT_AUTHENTICATION_COMPLETE: {
+            if(size<5)break;
+            hci_connection_t *peer=hci_connection_for_handle(hci_event_authentication_complete_get_connection_handle(packet));
+            if(peer&&bd_addr_cmp(peer->address,device_addr)==0)
+                authentication_result(hci_event_authentication_complete_get_status(packet));
+            break;
+        }
+        case HCI_EVENT_SIMPLE_PAIRING_COMPLETE:
+            if(size<9)break;
+            hci_event_simple_pairing_complete_get_bd_addr(packet,address);
+            if(bd_addr_cmp(address,device_addr)==0)
+                authentication_result(hci_event_simple_pairing_complete_get_status(packet));
+            break;
+
         case HCI_EVENT_USER_CONFIRMATION_REQUEST:
             if (size < 12) break;
             hci_event_user_confirmation_request_get_bd_addr(packet, address);
             // This dedicated audio dongle has no display/keyboard. Confirm the
             // Just Works exchange only for the AirPods selected by discovery
             // or restored from this application's saved peer, never a stranger.
-            if (slot_mac_valid(device_addr) && bd_addr_cmp(address, device_addr) == 0) {
+            if (connection.allowed && slot_mac_valid(device_addr) && bd_addr_cmp(address, device_addr) == 0) {
                 status = gap_ssp_confirmation_response(address);
                 printf("[PAIR] confirmed selected AirPods %s, status=0x%02x\n",
                        bd_addr_to_str(address), status);
@@ -129,8 +202,8 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
             hci_event_pin_code_request_get_bd_addr(packet, address);
             gap_pin_code_response(address, "0000");
             break;
-        case GAP_EVENT_INQUIRY_RESULT:
-            if (!connection_allowed) break;
+        case GAP_EVENT_INQUIRY_RESULT: {
+            if (!connection.allowed || !scan_active) break;
             is_airpods = false;
             gap_event_inquiry_result_get_bd_addr(packet, address);
             // print info
@@ -151,8 +224,16 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 is_airpods = strstr(name_buffer,"airpods") != NULL;
             }
             printf("\n");
-            if (is_airpods && (cod & bluetooth_speaker_cod) == bluetooth_speaker_cod){
+            bool known_peer=slot_mac_valid(device_addr)&&bd_addr_cmp(address,device_addr)==0;
+            bool accepted=pairing_candidate_matches(known_peer,is_airpods,cod);
+            external_control_diagnostic("Pairing inquiry candidate: known=%u name_match=%u class=0x%06lx accepted=%u",
+                known_peer?1u:0u,is_airpods?1u:0u,(unsigned long)cod,accepted?1u:0u);
+            if (accepted){
                 memcpy(device_addr, address, 6);
+                // New-device discovery does not forget the previous selected
+                // peer or bond unless a candidate was actually found.
+                gap_drop_link_key_for_bd_addr(device_addr);
+                external_control_diagnostic("Pairing: discovered AirPods; connecting");
                 printf("Bluetooth speaker detected, trying to connect to %s...\n", bd_addr_to_str(device_addr));
                 scan_active = false;
                 gap_inquiry_stop();
@@ -170,8 +251,9 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 schedule_saved_peer_reconnect(10000);
             }
             break;
+        }
         case GAP_EVENT_INQUIRY_COMPLETE:
-            if (scan_active){
+            if (scan_active&&connection.allowed){
                 printf("No Bluetooth speakers found, scanning again...\n");
                 gap_inquiry_start(A2DP_SOURCE_DEMO_INQUIRY_DURATION_1280MS);
             }
@@ -184,11 +266,7 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 
 // Erased flash (FF...) or filler patterns are not usable peer addresses.
 static bool slot_mac_valid(const uint8_t mac[6]){
-    if (mac[0] == 0xFF) return false;
-    for (int i = 1; i < 6; i++) {
-        if (mac[i] != mac[0]) return true;   // any variation -> looks real
-    }
-    return false;   // all six bytes identical -> garbage
+    return pairing_peer_valid(mac);
 }
 
 void get_link_keys(void){

@@ -231,6 +231,61 @@ again on the user's hardware. Automatic authentication-failure backoff is not
 part of this fix. Pairing backups and diagnostic logs remain local and excluded
 from Git.
 
+## Main-app pairing, connection controls and diagnostics: 27 November 2026
+
+The main app now owns the remaining routine IF820 management controls: direct
+re-pairing of the selected AirPods, discovery of another pair, Connect,
+Disconnect/Stop retries, Restore audio, a saved auto-connect preference, and a
+live Debug log window. The standalone executable is retained separately.
+
+- The release daemon build and all **38 tests** passed, including serialized
+  lifecycle intent, cancellation, readable failure precedence, bounded logging,
+  rotation and existing audio/volume/heart-rate/OSC checks. Host self-tests and
+  native connection-guard, pairing-policy and diagnostic-queue tests passed.
+  WinUI IPC/file-tail tests and the release build passed.
+- Installation verified all **575 payload files**, backed up the prior app and
+  retained the standalone. The installed host starts idle and receives explicit
+  connection intent from the daemon; no dongle firmware, driver or Secure Boot
+  changes were made.
+- Live startup reconnected with batteries, device metadata and active hardware
+  volume synchronization. Visual inspection confirmed the device toolbar,
+  pairing explanation, connection setting, and a separate Debug log window with
+  current USB/Bluetooth/audio messages. Pause and Resume worked in that window.
+- Turning auto-connect off in Settings persisted the preference while current
+  audio stayed connected. Restarting with that preference initialized the USB
+  bridge but remained stopped. Manual Connect then restored AACP, batteries and
+  synchronized volume while auto-connect remained off.
+- The initial live discovery-based re-pair test found no matching result. A
+  direct attempt after pairing mode expired returned SSP error `0x18` followed
+  by authentication error `0x05`; the host paused retries and retained its
+  process. Renewing white-flashing pairing mode and connecting to the known
+  address succeeded through the main app. This exposed and motivated separate
+  direct re-pair/discovery actions, preservation of the selected address, and
+  retention of the first authentication refusal rather than its generic sequel.
+- The corrected direct re-pair action subsequently passed on the physical
+  AirPods: SSP and authentication both returned `0x00`, AVDTP and AACP opened,
+  batteries and volume synchronization returned, and the selected-peer file
+  remained valid. Pausing the old connection before white-light preparation was
+  necessary in this test. The pairing dialog now requests Disconnect before
+  showing those instructions; Cancel restores only a connection that was active
+  when the dialog opened. The final first-error latch also displayed the useful
+  `0x18` explanation without losing it to the following `0x05` event.
+- A later installed-app restart reused the new bond successfully with automatic
+  connection enabled. The final dialog was visually checked with readable button
+  labels; opening it stopped the link, and Cancel reconnected without replacing
+  the bond. The user confirmed clear normal audio in both earbuds and working
+  battery/hardware-volume indicators. Heart-rate monitoring and VRChat sharing
+  were off before and after this update; no health data was sent during these
+  checks.
+
+Debug logging is asynchronous and bounded: the new IF820 log rotates at 2 MiB
+with one backup, and the viewer retains at most 2,000 lines/256 KiB. Existing
+daemon logs can contain device details. Logs remain local unless the user
+copies or shares them. Private logs, bond files and health data are excluded
+from this commit. New-device discovery with a second physical pair, physical
+USB unplug/replug, and the full 120-second timeout remain unverified on hardware;
+deadline and cancellation behavior have native tests.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

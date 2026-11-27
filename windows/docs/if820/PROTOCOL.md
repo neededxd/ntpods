@@ -4,17 +4,17 @@ The WinUI app still uses the existing NTPods named-pipe protocol. The Rust daemo
 
 ## Processes and ownership
 
-The app launches `ntpodsd.exe --transport auto|if820|windows`. The daemon preserves `Local\NTPodsDaemonSingleton` and the existing `NTPods-events`, `NTPods-cmds`, `NTPods-l2cap-rx` and `NTPods-l2cap-tx` pipe names. The integrated app is an alternative owner of these resources, not a second independent legacy-daemon session.
+The app launches `ntpodsd.exe --transport auto|if820|windows --auto-connect true|false`, using its saved settings. The daemon preserves `Local\NTPodsDaemonSingleton` and the existing `NTPods-events`, `NTPods-cmds`, `NTPods-l2cap-rx` and `NTPods-l2cap-tx` pipe names. The integrated app is an alternative owner of these resources, not a second independent legacy-daemon session.
 
 For the integrated daemon's entire lifetime, including Windows mode, it holds `Local\NTPodsIF820.Integrated`. The updated standalone panel detects this ownership signal and yields its child until the daemon exits. In IF820 mode the daemon discovers present `CAFE:4012` USB serial interfaces, joins MI_00 (HCI) and MI_02 (audio) by their actual USB parent, and requires exactly one complete pair.
 
 The hidden child command line is:
 
 ```text
-NTPods-IF820.exe --external-controls --hci-port COMx --audio-port COMy
+NTPods-IF820.exe --external-controls --idle --hci-port COMx --audio-port COMy
 ```
 
-In external mode, standard output contains machine-readable `@NTPODS ` records. Normal BTstack diagnostic output is suppressed so it cannot interleave with a JSON line. The child's stdin must remain open; EOF requests shutdown. The daemon requests graceful quit before its bounded shutdown fallback.
+In external mode, standard output contains machine-readable `@NTPODS ` records. Unstructured BTstack output is suppressed so it cannot interleave with a JSON line; selected diagnostics use a separate bounded structured queue. `--idle` starts the controller without making an automatic connection, so the daemon applies current Connect/Pair/Stop intent first. The child's stdin must remain open; EOF requests shutdown. The daemon requests graceful quit before its bounded shutdown fallback.
 
 ## Commands
 
@@ -28,7 +28,8 @@ Each command is one ASCII JSON object followed by a newline. Optional `id` is an
 | `volume_sync` | `cmd`, `enabled`; optional `volume` when enabled | Enable ownership with a raw AVRCP level 0..127, or renew existing ownership without `volume`. When disabled, omit `volume`. |
 | `volume` | `cmd`, `volume` | Queue a raw AVRCP level 0..127 while integrated volume ownership is available. This is not a Windows percentage. |
 | `anc` | `cmd`, `mode` | Queue listening mode 1=off, 2=ANC, 3=transparency, 4=adaptive. |
-| `pair` | `cmd` | Disconnect and scan for pairing. |
+| `repair_pairing` | `cmd` | Keep the selected peer, refresh its saved dongle key and pair directly with it, with a 120-second deadline. Falls back to discovery if no valid peer is saved. |
+| `pair` | `cmd` | Disconnect and discover a different pair of AirPods, with a 120-second deadline. Replace the selected peer when a candidate is found. |
 | `reconnect` | `cmd` | Request connection to the saved peer. |
 | `disconnect` | `cmd` | Disconnect the peer and stop automatic reconnect until requested again. |
 | `heart_rate` | `cmd`, `enabled` | Standalone only; rejected in external mode because the main daemon owns RTBuddy activation/decoding/history. |
@@ -66,10 +67,34 @@ The ellipsis above is descriptive, not valid wire hex. A successful acknowledgem
 - `bt_streaming` reports an accepted AVDTP START, a current media endpoint in STREAMING state and an active media timer. `playback` continues to mean USB playback input is active; it does not establish Bluetooth playback. Neither field confirms audible sound. The daemon logs status transitions without addresses or sensor readings.
 - `bt_volume` is the AirPods' confirmed AVRCP absolute volume (0..127), or -1 when unknown. `volume_sync` reports the synchronization phase, and `volume_epoch`/`volume_seq` identify its latest event position. Legacy operation applies Windows USB gain and requests full Bluetooth scale at startup. Integrated synchronization instead negotiates firmware gain bypass before mirroring AirPods and Windows volume; see below.
 - Additional status fields: `external_controls`, `mic_auto`, `mic_manual`, `peer_address`, `local_address`, `device_name`, `att_ready`, `att_registered`, `att_incoming`, `att_error` and `control_drops`. `device_name` is a generic host fallback; the daemon obtains actual device metadata from AACP.
+- Connection status adds `auth_error`, `retry_blocked`, `pairing` and `pairing_timed_out`. `auth_error` is the Bluetooth status code, or zero when no authentication error is recorded. `diagnostic_drops` counts discarded diagnostic messages separately from control-packet loss.
 - Host `heart_rate_*` fields remain for standalone compatibility. In external mode, the main daemon owns heart rate, so its app-facing readings come from received AACP/RTBuddy packets rather than those host fields.
 - `error`: includes a readable `error` string. The daemon reports connection failures instead of treating an open serial port as a working AirPods session.
+- `diagnostic`: includes a bounded `message` string for local logging. These messages contain selected lifecycle, authentication and audio-health diagnostics, not raw audio, pairing keys or AACP packet dumps.
 
 The child uses a 128-slot control/output queue serviced by a separate writer thread. Pipe backpressure therefore does not block the Bluetooth/audio loop. Drops increment `control_drops`; the daemon treats nonzero drops as a failed control session. Its receive queues are separately bounded (128 AACP, 64 ATT, 32 acknowledgements), and overlong or incomplete output lines fail closed at 16,384 bytes.
+
+Diagnostics have their own 32-slot queue of at most 512 bytes per serialized line. Control output has priority. A full diagnostic queue loses only log text and increments `diagnostic_drops`; it does not consume control slots or fail the Bluetooth session.
+
+## Pairing and connection intent
+
+Main-app named-pipe commands add `{"cmd":"pair_air_pods","new_device":false}` and `{"cmd":"set_auto_connect","on":false}`. `new_device` defaults to false: re-pairing retains the selected peer and sends host `repair_pairing`. Explicit `new_device:true` sends host `pair` to discover a different pair. The existing Connect, Disconnect and Restore audio actions route through the same serialized IF820 lifecycle queue. Pair and Restore audio restart the companion before dispatching their next action; Restore audio keeps the saved pairing, while pairing explicitly replaces the dongle key. A newer Stop supersedes queued Pair/Connect/Restore work, including before controller initialization completes.
+
+App snapshots add `if820_available` (default false), `auto_connect` (default true), and `pairing` (default false), alongside the readable `transport_status`. `if820_available` requires one complete, unambiguous dongle interface pair. The UI has no manual COM-port selector. Pair remains available while disconnected when that dongle is present. Opening the dialog first queues Disconnect, then waits 500 ms before showing the case-open/white-light instructions, preventing ongoing attempts from consuming the pairing window during preparation. It offers separate **Re-pair current** and **Pair different** actions; Cancel is the default and reconnects only if the session was connected before opening the dialog. Re-pairing without a valid saved peer falls back to discovery for first use, as the dialog explains. New-device discovery retains the old selected peer until a replacement candidate is found.
+
+The UI persists `auto_connect` and passes it on each daemon launch. Changing it at runtime does not interrupt active audio. When false, a later controller instance remains idle unless an explicit Connect/Pair request is pending. Stop pauses attempts for the current session independently of that preference. Explicit Connect/Pair clears Stop and authentication blocks; turning the preference on while disconnected also queues a Connect request.
+
+A pairing campaign ends when the host is ready, or after 120 seconds. Authentication failures `0x05`, `0x06`, `0x17` and `0x18` for the selected peer pause retries and stop incoming/outgoing reconnection attempts. A timeout also pauses retries. The daemon retains a healthy idle/rejected controller rather than restarting it on a connection timer, so failure does not create a repeating connection-chime loop. The app exposes the reason through `transport_status`; explicit Connect retries the saved bond and explicit Pair replaces it. An authentication failure alone never deletes pairing material.
+
+The host still stores dongle bonds in `%LOCALAPPDATA%\NTPods-IF820\bonds.tlv` and the selected peer in `peer.bin`. Main-app pairing does not factory-reset the AirPods or delete their pairings with other devices. The standalone panel and its cooperative ownership behavior remain available.
+
+## Local diagnostic viewer
+
+The main app's single-instance Debug log window follows `%LOCALAPPDATA%\NTPods\daemon.log` and `%LOCALAPPDATA%\NTPods\if820.log`, with source labels. It is accessible from the device header, Settings and tray menu even without a connected peer. It reads on a background task, starting with at most the latest 64 KiB of each file and consuming at most 64 KiB per source per poll. Files are opened with read/write/delete sharing, and the reader detects truncation and replacement. UTF-8 and incomplete lines are carried across reads; displayed lines are bounded. The UI retains at most 2,000 lines and 262,144 characters and waits for each dispatched update, preventing an unbounded UI backlog. Closing the window cancels its reader.
+
+Pause/resume and auto-scroll affect viewing only. Clear view advances to the current file ends without deleting logs. Copy visible log uses the local clipboard. There is no automatic upload. Existing `daemon.log` contents can include identifiers, raw feature packets and sensor-related diagnostics, and that existing file is not bounded by the viewer.
+
+The daemon writes structured companion diagnostics and transport transitions to `if820.log` through a separate, nonblocking 256-entry queue, with UTF-8 messages capped at 1,024 bytes and UTC timestamps. It rotates at 2 MiB and retains one 2 MiB backup, `if820.log.1`. The viewer follows only the active file. Queue saturation, writer failure and disk errors may lose diagnostic text but do not retry controls or interrupt audio. This bounded IF820 log excludes audio payloads and pairing keys; it does not change the contents or retention of the existing daemon log.
 
 ## Synchronized volume
 

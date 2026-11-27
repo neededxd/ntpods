@@ -54,6 +54,7 @@
 #include "../att_bridge.h"
 #include "../stream_recovery.h"
 #include "../volume_sync.h"
+#include "../external_control.h"
 #include "classic/device_id_server.h"
 
 #include "../pico_w_led.h"
@@ -828,6 +829,10 @@ static void report_playback_statistics(uint32_t now){
            (unsigned long long)playback_stats.dropped, (unsigned long long)playback_stats.underrun,
            (unsigned long long)playback_stats.priming, queue_get_level(&ready_queue),
            playback_stats.sent, playback_stats.send_errors, playback_stats.timer_gap_max);
+    external_control_diagnostic("PLAY input=%llu consumed=%llu drop=%llu underrun=%llu queue=%u RTP=%u send_errors=%u timer_gap_max=%ums",
+           (unsigned long long)playback_stats.received,(unsigned long long)playback_stats.consumed,
+           (unsigned long long)playback_stats.dropped,(unsigned long long)playback_stats.underrun,
+           queue_get_level(&ready_queue),playback_stats.sent,playback_stats.send_errors,playback_stats.timer_gap_max);
 }
 
 bool get_allow_switch_slot(){
@@ -1341,10 +1346,17 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             status = avdtp_subevent_signaling_connection_established_get_status(packet);
             if (status != 0){
                 printf("AVDTP source signaling connection failed: status %d\n", status);
+                external_control_diagnostic("AVDTP signaling connection failed: status 0x%02x",status);
+                break;
+            }
+            if(!host_peer_connection_allowed()) {
+                avdtp_source_disconnect(avdtp_cid);
+                external_control_diagnostic("Discarded late AVDTP signaling connection after Stop");
                 break;
             }
             media_tracker.avdtp_cid = avdtp_subevent_signaling_connection_established_get_avdtp_cid(packet);
             printf("AVDTP source signaling connection established: avdtp_cid 0x%02x\n", avdtp_cid);
+            external_control_diagnostic("AVDTP signaling connection established");
 
             allow_switch_slot = false;
             set_led_mode_off();
@@ -1368,14 +1380,21 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             status = avdtp_subevent_streaming_connection_established_get_status(packet);
             if (status != 0){
                 printf("Streaming connection failed: status %d\n", status);
+                external_control_diagnostic("AVDTP streaming connection failed: status 0x%02x",status);
                 break;
             }
             avdtp_cid = avdtp_subevent_streaming_connection_established_get_avdtp_cid(packet);
+            if(!host_peer_connection_allowed()) {
+                avdtp_source_disconnect(avdtp_cid);
+                external_control_diagnostic("Discarded late AVDTP stream connection after Stop");
+                break;
+            }
             media_tracker.local_seid = avdtp_subevent_streaming_connection_established_get_local_seid(packet);
             media_tracker.remote_seid = avdtp_subevent_streaming_connection_established_get_remote_seid(packet);
             a2dp_is_connected_flag = true;
 
             printf("Streaming connection established, avdtp_cid 0x%02x\n", avdtp_cid);
+            external_control_diagnostic("AVDTP streaming connection established");
 
             avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
             avrcp_connect((uint8_t *) cur_active_device, &media_tracker.avrcp_cid);
@@ -2473,29 +2492,13 @@ static int setup_aaceld_configuration(){
 
 
 void avdtp_disconnect_and_scan(){
-    // The proprietary channel must release the previous peer too; otherwise
-    // its active mic can keep the ACL alive and block AACP on the new peer.
-    aacp_disconnect();
-    a2dp_demo_timer_stop(&media_tracker);
-    a2dp_source_disconnect(media_tracker.avdtp_cid);
-    avrcp_disconnect(media_tracker.avdtp_cid);
-    audio_slot_queue_init(); // reset all slots on disconnect
-    gap_drop_link_key_for_bd_addr((uint8_t *) get_device_addr());
-    uint8_t currect_slot = read_uint8_last_flash();
-
-    printf("currect slot iss %d\n", currect_slot);
-
-    uint8_t new_addr[6] = {0x0};
-
-    if(currect_slot == 0x1){
-        write_slot1_mac(new_addr);
-    }
-
-    if(currect_slot == 0x2){
-        write_slot2_mac(new_addr);
-    }
-    //gap_delete_all_link_keys();
+    a2dp_source_disconnect_peer();
     gap_start_scanning();
+}
+
+void a2dp_source_repair_pairing(void) {
+    a2dp_source_disconnect_peer();
+    host_peer_repair_pairing();
 }
 
 void a2dp_source_reconnect(){
@@ -2508,7 +2511,9 @@ void a2dp_source_disconnect_peer(void) {
     a2dp_demo_timer_stop(&media_tracker);
     if (media_tracker.avrcp_cid) avrcp_disconnect(media_tracker.avrcp_cid);
     if (media_tracker.avdtp_cid) a2dp_source_disconnect(media_tracker.avdtp_cid);
-    hci_connection_t *connection=hci_connection_for_bd_addr_and_type(cur_active_device,BD_ADDR_TYPE_ACL);
+    // The selected peer is known before AVDTP completes. cur_active_device can
+    // still be zero or refer to an earlier peer during authentication/Stop.
+    hci_connection_t *connection=hci_connection_for_bd_addr_and_type(*get_device_addr(),BD_ADDR_TYPE_ACL);
     if (connection) gap_disconnect(connection->con_handle);
     audio_slot_queue_init();
 }
@@ -2520,6 +2525,8 @@ void avdtp_source_establish_stream(){
     printf("[A2DP] connect peer=%s cid=0x%04x status=0x%02x SDP=%s->%s\n",
            bd_addr_to_str((uint8_t *) get_device_addr()), media_tracker.avdtp_cid, status,
            sdp_was_ready ? "ready" : "busy", sdp_client_ready() ? "ready" : "busy");
+    external_control_diagnostic("A2DP connect requested: status 0x%02x, SDP %s -> %s",status,
+        sdp_was_ready?"ready":"busy",sdp_client_ready()?"ready":"busy");
 }
 
 

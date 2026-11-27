@@ -2,6 +2,8 @@
 
 This is a separate build of the main NTPods Windows app, with an additional user-mode transport for the **Ezurio Vela IF820 USB-A dongle (450-00185)**. The original app files and the standalone **NTPods-IF820** panel remain available.
 
+Development is in [neededxd/ntpods](https://github.com/neededxd/ntpods), on branch `feature/if820-user-mode`. The upstream project remains [arctumn/ntpods](https://github.com/arctumn/ntpods).
+
 The IF820 path uses the existing USB audio/serial bridge and Windows' built-in drivers. It does not need the NTPods kernel driver, Windows test-signing mode, or a Secure Boot change. The original Windows Bluetooth path remains available and retains its existing driver requirements.
 
 ## Open the app
@@ -21,6 +23,37 @@ The IF820 path uses the existing USB audio/serial bridge and Windows' built-in d
 Changing mode restarts the companion connection, so audio reconnects briefly. The integrated path currently requires exactly one compatible IF820 dongle; it reports an error instead of choosing between multiple dongles.
 
 The main app reuses its existing feature handlers over raw AACP and Classic ATT channels carried by the dongle companion. This includes device telemetry, listening-mode and feature controls, heart rate/history, and the hearing-assistance message path. Implementing a transport does not establish that every AirPods firmware feature behaves correctly on the physical device; see validation status below.
+
+## Connection and pairing in the main app
+
+The main app now provides the connection controls previously available in the standalone panel. The device header includes **Pair / re-pair AirPods**, **Debug log**, and **Windows sound settings**; at narrower window sizes, some actions move into the **…** menu. These actions remain available while the IF820 is disconnected. Pairing is enabled when a compatible dongle is available.
+
+- **Connect** uses the dongle's saved pairing. **Restore audio** restarts its companion connection without removing that pairing.
+- **Disconnect** ends the current connection. While disconnected or still connecting, the same action appears as **Stop retries** and cancels pending connection or pairing work. The app stays disconnected until an explicit connection request or a later app session allows automatic connection.
+- In **Settings**, **Connect automatically when the IF820 is attached** controls automatic connection and is saved across app launches. Turning it off leaves current audio playing; subsequent connections start through Connect or Pair. Turning it back on while disconnected also requests a connection.
+- **Windows sound settings** opens the system page for selecting the dongle's output and input. The main app selects one complete IF820 automatically and does not provide a manual COM-port picker.
+
+To replace a rejected or stale dongle pairing:
+
+1. Choose **Pair / re-pair AirPods** in the device header. Opening the dialog pauses the connection and automatic attempts before you prepare the case.
+2. Put both AirPods Pro 3 in the open case. Double-tap the front until the light flashes white, and leave the lid open.
+3. Read the confirmation and choose **Re-pair current**. This retains the selected AirPods and refreshes their saved pairing with the dongle. It does not reset pairings with a phone or other computer.
+4. Wait for the connection status to complete before taking the earbuds out.
+
+For a different pair of AirPods, use **Pair different** in that same dialog. This searches for another pair and replaces the dongle's selected device when one is found. If no device is saved yet, **Re-pair current** also starts discovery for first use. **Cancel** is the dialog's default action; it reconnects only if a connection was active before opening the dialog. An already-disconnected session stays stopped.
+
+Pairing stops after 120 seconds if it cannot complete. A rejected authentication or pairing handshake also pauses automatic retries, with a readable status in the app, instead of repeatedly making the AirPods reconnect. Correct the cause, then choose **Connect** to try the saved pairing or **Pair / re-pair AirPods** to replace it. **Stop retries** cancels the attempt at any point; automatic recovery does not delete saved bonds.
+
+## Debug log
+
+Open **Debug log** from the device header, Settings, or the tray menu, including while the app is minimized or disconnected. It follows these local files in one window:
+
+- `%LOCALAPPDATA%\NTPods\daemon.log`: the existing daemon log.
+- `%LOCALAPPDATA%\NTPods\if820.log`: structured companion diagnostics and IF820 transport transitions. This file rotates at 2 MiB with one backup, `if820.log.1`; the viewer follows the active file.
+
+The viewer reads asynchronously and keeps at most 2,000 lines / 262,144 characters. It initially reads only the recent tail of each file, handles file replacement/truncation, and stops reading when closed. **Pause**, **Resume**, **Clear view**, **Copy visible log**, and **Auto-scroll** control the display. Clear view does not delete either file; pausing the viewer does not stop logging or audio.
+
+Logs stay local and are never uploaded automatically. The existing daemon log can contain device names, Bluetooth addresses, raw feature packets or sensor-related diagnostics; review copied text before sharing it. The viewer's display limit does not limit the existing `daemon.log` file. New IF820 diagnostic output is bounded separately and excludes audio payloads and pairing keys.
 
 ## AirPods and Windows volume
 
@@ -64,6 +97,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Install-User.ps1
 The installer validates the staged manifest and installs the complete app under `%LOCALAPPDATA%\NTPods`, saving a timestamped backup there before replacing existing binaries. It preserves settings, heart-rate history and the separate standalone companion, and updates current-user shortcuts. If NTPods startup was already enabled, it migrates that entry to the installed app alone; the app starts its own companion with the saved connection mode. The installer does not install a custom driver or change Secure Boot settings. Open **NTPods** from the updated shortcut after installation.
 
 ## Keep using the standalone panel
+
+The standalone panel is optional: ordinary connection, re-pairing, retry cancellation, automatic connection preferences and log viewing are now available directly in NTPods. It remains available for comparison and recovery.
 
 The standalone launcher remains at **../../if820/OPEN-CONTROLS.cmd**. The integrated daemon holds a session-local ownership signal for the main app's entire running session, including **Windows Bluetooth** mode and mode changes. The updated standalone panel yields its audio child while that signal exists, then can resume its normal automatic-start behavior when the main app quits and its daemon exits. This prevents a mode switch from letting the standalone child reclaim the dongle unexpectedly. Only one companion may own the dongle's serial ports at a time.
 

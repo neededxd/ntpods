@@ -8,10 +8,12 @@
 #include <stdarg.h>
 #include "external_control.h"
 #include "ntpods_protocol.h"
+#include "diagnostic_queue.h"
 #define PACKET_SLOTS 128
 typedef struct { uint8_t data[NTPODS_CONTROL_MAX]; uint16_t size; bool att, text; } packet;
 static packet queue[PACKET_SLOTS];
 static unsigned head, count;
+static diagnostic_queue diagnostics;
 static CRITICAL_SECTION lock;
 static HANDLE wake, writer;
 static volatile LONG stopping, drops;
@@ -22,6 +24,7 @@ static DWORD WINAPI write_packets(void *context) {
     (void)context;
     packet next;
     char hex[NTPODS_CONTROL_MAX*2+1];
+    char diagnostic[NTPODS_DIAGNOSTIC_LINE];
     const char digits[]="0123456789abcdef";
     while (!InterlockedCompareExchange(&stopping,0,0)) {
         WaitForSingleObject(wake,1000);
@@ -29,8 +32,11 @@ static DWORD WINAPI write_packets(void *context) {
             EnterCriticalSection(&lock);
             bool available=count!=0;
             if (available) { next=queue[head]; head=(head+1)%PACKET_SLOTS; --count; }
+            bool have_diagnostic=!available&&diagnostic_queue_pop(&diagnostics,diagnostic);
             LeaveCriticalSection(&lock);
-            if (!available || InterlockedCompareExchange(&stopping,0,0)) break;
+            if (InterlockedCompareExchange(&stopping,0,0)) break;
+            if(have_diagnostic){fputs(diagnostic,external_control_output());continue;}
+            if (!available) break;
             if (next.text) { fwrite(next.data,1,next.size,external_control_output()); continue; }
             for (unsigned i=0;i<next.size;i++) { hex[2*i]=digits[next.data[i]>>4]; hex[2*i+1]=digits[next.data[i]&15]; }
             hex[next.size*2]=0;
@@ -80,6 +86,21 @@ void external_control_printf(const char *format, ...) {
     LeaveCriticalSection(&lock);
 }
 uint32_t external_control_drops(void) { return (uint32_t)InterlockedCompareExchange(&drops,0,0); }
+void external_control_diagnostic(const char *format, ...) {
+    // The standalone panel already receives its existing stdout diagnostics.
+    if(!enabled)return;
+    char message[240],line[NTPODS_DIAGNOSTIC_LINE];
+    va_list args;va_start(args,format);int length=vsnprintf(message,sizeof(message),format,args);va_end(args);
+    bool valid=length>0&&length<(int)sizeof(message)&&diagnostic_json(message,line,sizeof(line));
+    EnterCriticalSection(&lock);
+    if(valid){if(diagnostic_queue_push(&diagnostics,line))SetEvent(wake);}
+    else diagnostics.drops++;
+    LeaveCriticalSection(&lock);
+}
+uint32_t external_control_diagnostic_drops(void) {
+    if(!enabled)return 0;
+    EnterCriticalSection(&lock);uint32_t value=diagnostics.drops;LeaveCriticalSection(&lock);return value;
+}
 void external_control_stop(void) {
     if (!enabled) return;
     enabled=false;

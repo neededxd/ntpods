@@ -39,6 +39,15 @@
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock x:Name="TransportStatusText" TextWrapping="Wrap"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <ToggleSwitch x:Name="AutoConnectSetting"
+                                  Header="{Binding [AutoConnect_Header], Source={StaticResource Loc}}"
+                                  OnContent="{Binding [Toggle_On], Source={StaticResource Loc}}"
+                                  OffContent="{Binding [Toggle_Off], Source={StaticResource Loc}}"
+                                  Toggled="AutoConnect_Toggled" />
+                    <TextBlock Text="{Binding [AutoConnect_Hint], Source={StaticResource Loc}}"
+                               TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button Content="{Binding [Debug_Open], Source={StaticResource Loc}}" Click="Debug_Click" />
                 </StackPanel>
             </Border>
 

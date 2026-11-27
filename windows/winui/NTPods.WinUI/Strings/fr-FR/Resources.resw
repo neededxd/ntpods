@@ -244,4 +244,26 @@
   <data name="HeartRateOsc_WaitingForReading" xml:space="preserve"><value>En attente d’une mesure récente de la fréquence cardiaque.</value></data>
   <data name="HeartRateOsc_Sending" xml:space="preserve"><value>Envoi du rythme cardiaque en direct à VRChat via OSC.</value></data>
   <data name="HeartRateOsc_Error" xml:space="preserve"><value>Échec de l’envoi via OSC. Nouvelle tentative…</value></data>
+  <data name="PairAirPods_Action" xml:space="preserve"><value>Jumeler / réassocier les AirPods</value></data>
+  <data name="PairAirPods_Title" xml:space="preserve"><value>Jumeler les AirPods avec cet adaptateur</value></data>
+  <data name="PairAirPods_Instructions" xml:space="preserve"><value>La connexion est en pause. Placez les deux AirPods dans le boîtier ouvert. Touchez deux fois l’avant jusqu’à ce que le voyant clignote en blanc.&#10;&#10;Réassocier les AirPods conserve l’appareil sélectionné et renouvelle son association enregistrée avec cet adaptateur. Si aucun appareil n’est enregistré, une recherche d’AirPods démarre.&#10;&#10;Jumeler d’autres AirPods recherche une autre paire et remplace l’appareil sélectionné de l’adaptateur.&#10;&#10;Les associations avec vos autres appareils sont conservées. Annuler reconnecte uniquement si une connexion était active avant l’ouverture de cette fenêtre.</value></data>
+  <data name="PairAirPods_Confirm" xml:space="preserve"><value>Réassocier</value></data>
+  <data name="PairAirPods_Different" xml:space="preserve"><value>Jumeler d’autres</value></data>
+  <data name="PairAirPods_Cancel" xml:space="preserve"><value>Annuler</value></data>
+  <data name="Connection_Stop" xml:space="preserve"><value>Arrêter les tentatives</value></data>
+  <data name="SoundSettings_Action" xml:space="preserve"><value>Paramètres audio de Windows</value></data>
+  <data name="AutoConnect_Header" xml:space="preserve"><value>Se connecter automatiquement lorsque l’IF820 est branché</value></data>
+  <data name="AutoConnect_Hint" xml:space="preserve"><value>Désactivez cette option pour démarrer les connexions manuellement. Le son en cours continue.</value></data>
+  <data name="Debug_Open" xml:space="preserve"><value>Journal de débogage</value></data>
+  <data name="Debug_Title" xml:space="preserve"><value>Journal de débogage</value></data>
+  <data name="Debug_Pause" xml:space="preserve"><value>Pause</value></data>
+  <data name="Debug_Resume" xml:space="preserve"><value>Reprendre</value></data>
+  <data name="Debug_Clear" xml:space="preserve"><value>Effacer la vue</value></data>
+  <data name="Debug_Copy" xml:space="preserve"><value>Copier le journal</value></data>
+  <data name="Debug_AutoScroll" xml:space="preserve"><value>Défilement automatique</value></data>
+  <data name="Debug_Hint" xml:space="preserve"><value>Diagnostic en direct de l’application et de l’adaptateur. Les journaux restent sur ce PC ; vérifiez les informations de l’appareil avant de les copier. Effacer la vue conserve les fichiers.</value></data>
+  <data name="Debug_Copied" xml:space="preserve"><value>Journal visible copié.</value></data>
+  <data name="Debug_CopyFailed" xml:space="preserve"><value>Impossible de copier le journal.</value></data>
+  <data name="Debug_LiveStatus" xml:space="preserve"><value>En direct · {0} lignes · jusqu’à 2 000 lignes récentes</value></data>
+  <data name="Debug_PausedStatus" xml:space="preserve"><value>En pause · {0} lignes</value></data>
 </root>

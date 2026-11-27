@@ -151,7 +151,7 @@ impl Session {
         own_backend(true)?;
         // Allow the standalone panel's timer to notice ownership and close its child.
         thread::sleep(Duration::from_millis(1200));
-        let mut child = Command::new(host_path()?).args(["--external-controls", "--hci-port", &ports[0].hci, "--audio-port", &ports[0].audio])
+        let mut child = Command::new(host_path()?).args(["--external-controls", "--idle", "--hci-port", &ports[0].hci, "--audio-port", &ports[0].audio])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn()?;
         let input = child.stdin.take(); let output = child.stdout.take().ok_or_else(|| error("IF820 stdout unavailable"))?;
         let (aacp_tx,aacp_rx) = mpsc::sync_channel(128);
@@ -168,14 +168,17 @@ impl Session {
                 let Ok(line) = std::str::from_utf8(&line) else { continue; };
                 let Some(json) = line.strip_prefix("@NTPODS ") else { continue; };
                 let Ok(v) = serde_json::from_str::<Value>(json) else { continue; };
-                if v["event"] == "status" {
+                if v["event"] == "diagnostic" {
+                    if let Some(message) = v["message"].as_str() { crate::diagnostics::record(message); }
+                } else if v["event"] == "status" {
                     // Record transport transitions only: no addresses, sensor
                     // values, raw packets or audio enter this diagnostic line.
                     let status = format!("IF820: radio={} connected={} aacp={} usb_playback={} bt_streaming={} bt_volume={} volume_sync={} mic={} usb_audio={} control_drops={}",
                         v["hci_ready"], v["connected"], v["aacp"], v["playback"], v["bt_streaming"], v["bt_volume"], v["volume_sync"], v["mic"], v["audio_bridge"], v["control_drops"]);
-                    if status != last_status { crate::log(&status); last_status = status; }
+                    if status != last_status { crate::log(&status); crate::diagnostics::record(&status); last_status = status; }
                 } else if v["event"] == "error" {
-                    crate::log(&format!("IF820 companion error: {}", v["error"].as_str().unwrap_or("unspecified")));
+                    let message = format!("IF820 companion error: {}", v["error"].as_str().unwrap_or("unspecified"));
+                    crate::log(&message); crate::diagnostics::record(&message);
                 }
                 if !route_event(&read,v,&aacp_tx,&att_tx,&ack_tx){break;}
             }
@@ -229,6 +232,11 @@ impl Session {
     pub fn snapshot(&self) -> HostStatus { self.shared.status.lock().unwrap().clone() }
     pub fn take_volume_events(&self) -> Vec<crate::if820_volume::VolumeEvent> {
         self.shared.volume_events.lock().unwrap().drain(..).collect()
+    }
+    pub fn flush_controls(&self) {
+        while self.shared.aacp.lock().unwrap().try_recv().is_ok() {}
+        while self.shared.att.lock().unwrap().try_recv().is_ok() {}
+        self.shared.volume_events.lock().unwrap().clear();
     }
     pub fn status(&self) -> io::Result<u32> {
         let s=self.snapshot(); if !self.alive() || s.received.elapsed()>Duration::from_secs(5) { return Err(error(self.failure())); }

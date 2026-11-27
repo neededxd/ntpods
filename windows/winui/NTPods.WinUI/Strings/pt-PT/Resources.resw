@@ -244,4 +244,26 @@
   <data name="HeartRateOsc_WaitingForReading" xml:space="preserve"><value>A aguardar uma leitura recente da frequência cardíaca.</value></data>
   <data name="HeartRateOsc_Sending" xml:space="preserve"><value>A enviar pulsações em direto para o VRChat via OSC.</value></data>
   <data name="HeartRateOsc_Error" xml:space="preserve"><value>Não foi possível enviar via OSC. A tentar novamente…</value></data>
+  <data name="PairAirPods_Action" xml:space="preserve"><value>Emparelhar / voltar a emparelhar AirPods</value></data>
+  <data name="PairAirPods_Title" xml:space="preserve"><value>Emparelhar os AirPods com este adaptador</value></data>
+  <data name="PairAirPods_Instructions" xml:space="preserve"><value>A ligação está em pausa. Coloque ambos os AirPods na caixa aberta. Toque duas vezes na parte frontal até a luz piscar a branco.&#10;&#10;Voltar a emparelhar mantém os AirPods selecionados e renova o emparelhamento guardado com este adaptador. Se não houver um dispositivo guardado, procura AirPods.&#10;&#10;Emparelhar outros AirPods procura outro par e substitui o dispositivo selecionado do adaptador.&#10;&#10;Os emparelhamentos com outros dispositivos não são alterados. Cancelar volta a ligar apenas se havia uma ligação ativa antes de abrir este diálogo.</value></data>
+  <data name="PairAirPods_Confirm" xml:space="preserve"><value>Voltar a emparelhar</value></data>
+  <data name="PairAirPods_Different" xml:space="preserve"><value>Emparelhar outros</value></data>
+  <data name="PairAirPods_Cancel" xml:space="preserve"><value>Cancelar</value></data>
+  <data name="Connection_Stop" xml:space="preserve"><value>Parar tentativas</value></data>
+  <data name="SoundSettings_Action" xml:space="preserve"><value>Definições de som do Windows</value></data>
+  <data name="AutoConnect_Header" xml:space="preserve"><value>Ligar automaticamente quando o IF820 está ligado</value></data>
+  <data name="AutoConnect_Hint" xml:space="preserve"><value>Desative esta opção para iniciar as ligações manualmente. O áudio atual continua a tocar.</value></data>
+  <data name="Debug_Open" xml:space="preserve"><value>Registo de depuração</value></data>
+  <data name="Debug_Title" xml:space="preserve"><value>Registo de depuração</value></data>
+  <data name="Debug_Pause" xml:space="preserve"><value>Pausar</value></data>
+  <data name="Debug_Resume" xml:space="preserve"><value>Retomar</value></data>
+  <data name="Debug_Clear" xml:space="preserve"><value>Limpar vista</value></data>
+  <data name="Debug_Copy" xml:space="preserve"><value>Copiar registo</value></data>
+  <data name="Debug_AutoScroll" xml:space="preserve"><value>Deslocamento automático</value></data>
+  <data name="Debug_Hint" xml:space="preserve"><value>Diagnóstico em direto da aplicação e do adaptador. Os registos ficam neste PC; reveja os dados do dispositivo antes de copiar. Limpar vista mantém os ficheiros.</value></data>
+  <data name="Debug_Copied" xml:space="preserve"><value>Registo visível copiado.</value></data>
+  <data name="Debug_CopyFailed" xml:space="preserve"><value>Não foi possível copiar o registo.</value></data>
+  <data name="Debug_LiveStatus" xml:space="preserve"><value>Em direto · {0} linhas · até 2000 linhas recentes</value></data>
+  <data name="Debug_PausedStatus" xml:space="preserve"><value>Em pausa · {0} linhas</value></data>
 </root>

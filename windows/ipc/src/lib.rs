@@ -47,6 +47,12 @@ pub struct Snapshot {
     #[serde(default)]
     pub transport_status: String,
     #[serde(default)]
+    pub if820_available: bool,
+    #[serde(default = "enabled_by_default")]
+    pub auto_connect: bool,
+    #[serde(default)]
+    pub pairing: bool,
+    #[serde(default)]
     pub heart_rate_enabled: bool,
     #[serde(default)]
     pub heart_rate_state: String,
@@ -119,6 +125,7 @@ pub struct Snapshot {
 }
 
 fn unknown_age() -> i64 { -1 }
+fn enabled_by_default() -> bool { true }
 
 /// One host connected to the AirPods, as reported by the buds themselves.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -192,6 +199,11 @@ pub enum Command {
     },
     /// Start the AAP session (the user accepted the "connect?" prompt).
     Connect,
+    /// Start a fresh IF820 pairing from the main app (replaces its saved bond).
+    #[serde(rename = "pair_air_pods")]
+    PairAirPods { #[serde(default)] new_device: bool },
+    /// Allow automatic IF820 connections; manual Connect/Stop remains available.
+    SetAutoConnect { on: bool },
     /// Rebuild the Windows audio route without touching the AAP session: toggle
     /// the AirPods' audio services off and on, which is exactly what pressing
     /// Disconnect then Connect does by hand.

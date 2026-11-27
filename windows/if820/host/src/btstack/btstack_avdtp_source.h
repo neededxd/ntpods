@@ -42,6 +42,7 @@ bool * get_is_bt_sink_volume_changed_ptr();
 int btstack_main(int argc, const char * argv[]);
 
 void avdtp_disconnect_and_scan(void);
+void a2dp_source_repair_pairing(void);
 
 void gap_start_scanning(void);
 

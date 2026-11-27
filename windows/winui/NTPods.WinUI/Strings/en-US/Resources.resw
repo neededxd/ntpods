@@ -253,4 +253,26 @@
   <data name="HeartRateOsc_WaitingForReading" xml:space="preserve"><value>Waiting for a fresh heart-rate reading.</value></data>
   <data name="HeartRateOsc_Sending" xml:space="preserve"><value>Sending live BPM to VRChat via OSC.</value></data>
   <data name="HeartRateOsc_Error" xml:space="preserve"><value>Could not send via OSC. Retrying…</value></data>
+  <data name="PairAirPods_Action" xml:space="preserve"><value>Pair / re-pair AirPods</value></data>
+  <data name="PairAirPods_Title" xml:space="preserve"><value>Pair AirPods with this dongle</value></data>
+  <data name="PairAirPods_Instructions" xml:space="preserve"><value>The connection is paused. Put both AirPods in the open case. Double-tap the front until the light flashes white.&#10;&#10;Re-pair current AirPods keeps the selected device and refreshes its saved pairing with this dongle. If no device is saved, it searches for AirPods.&#10;&#10;Pair different AirPods searches for another pair and replaces the dongle’s selected device.&#10;&#10;Pairings with your other devices are unchanged. Cancel reconnects only if you were connected before opening this dialog.</value></data>
+  <data name="PairAirPods_Confirm" xml:space="preserve"><value>Re-pair current</value></data>
+  <data name="PairAirPods_Different" xml:space="preserve"><value>Pair different</value></data>
+  <data name="PairAirPods_Cancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="Connection_Stop" xml:space="preserve"><value>Stop retries</value></data>
+  <data name="SoundSettings_Action" xml:space="preserve"><value>Windows sound settings</value></data>
+  <data name="AutoConnect_Header" xml:space="preserve"><value>Connect automatically when the IF820 is attached</value></data>
+  <data name="AutoConnect_Hint" xml:space="preserve"><value>Turn this off to start connections manually. Current audio keeps playing.</value></data>
+  <data name="Debug_Open" xml:space="preserve"><value>Debug log</value></data>
+  <data name="Debug_Title" xml:space="preserve"><value>Debug log</value></data>
+  <data name="Debug_Pause" xml:space="preserve"><value>Pause</value></data>
+  <data name="Debug_Resume" xml:space="preserve"><value>Resume</value></data>
+  <data name="Debug_Clear" xml:space="preserve"><value>Clear view</value></data>
+  <data name="Debug_Copy" xml:space="preserve"><value>Copy log</value></data>
+  <data name="Debug_AutoScroll" xml:space="preserve"><value>Auto-scroll</value></data>
+  <data name="Debug_Hint" xml:space="preserve"><value>Live app and dongle diagnostics. Logs stay on this PC; review device details before copying. Clear view leaves the log files intact.</value></data>
+  <data name="Debug_Copied" xml:space="preserve"><value>Visible log copied.</value></data>
+  <data name="Debug_CopyFailed" xml:space="preserve"><value>Could not copy the log.</value></data>
+  <data name="Debug_LiveStatus" xml:space="preserve"><value>Live · {0} lines · showing up to 2,000 recent lines</value></data>
+  <data name="Debug_PausedStatus" xml:space="preserve"><value>Paused · {0} lines</value></data>
 </root>

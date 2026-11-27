@@ -124,6 +124,7 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
         if (seen!=CMD) return false;
         if (strcmp(name, "status") == 0) command->kind = NTPODS_STATUS;
         else if (strcmp(name, "pair") == 0) command->kind = NTPODS_PAIR;
+        else if (strcmp(name, "repair_pairing") == 0) command->kind = NTPODS_REPAIR_PAIRING;
         else if (strcmp(name, "reconnect") == 0) command->kind = NTPODS_RECONNECT;
         else if (strcmp(name, "disconnect") == 0) command->kind = NTPODS_DISCONNECT;
         else return false;

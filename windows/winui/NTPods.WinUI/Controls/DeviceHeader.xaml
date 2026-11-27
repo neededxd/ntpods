@@ -10,6 +10,10 @@
     <!-- Header: AirPods image + name/status + actions, full width -->
     <Border Style="{StaticResource Card}">
         <Grid ColumnSpacing="16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -23,7 +27,7 @@
                    Source="ms-appx:///Assets/airpods.png"
                    VerticalAlignment="Center" />
 
-            <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+            <StackPanel Grid.Column="1" Grid.ColumnSpan="2" Spacing="4" VerticalAlignment="Center">
                 <!-- Name — view (with a pencil) / edit (text box + submit/cancel) -->
                 <StackPanel x:Name="NameView" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                     <TextBlock x:Name="DeviceName"
@@ -69,41 +73,34 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
 
-            <!-- Right-side actions: Disconnect while connected, Repair while not -->
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
-                        VerticalAlignment="Center">
-                <!-- Repair connection (shown only while disconnected) — forces a
-                     clean reconnect to recover a wedged / desynced link. -->
-                <Button x:Name="RepairButton"
-                        Click="Repair_Click"
-                        Visibility="Collapsed"
-                        ToolTipService.ToolTip="{Binding [HeaderRepairBtn_Text], Source={StaticResource Loc}}">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE72C;" FontSize="14" />
-                        <TextBlock Text="{Binding [HeaderRepairBtn_Text], Source={StaticResource Loc}}" />
-                    </StackPanel>
-                </Button>
-                <!-- Restore audio (shown only while connected) — toggles the audio
-                     services without touching the AAP session. -->
-                <Button x:Name="RebuildAudioButton"
-                        Click="RebuildAudio_Click"
-                        Visibility="Collapsed"
-                        ToolTipService.ToolTip="{Binding [HeaderRebuildAudioBtn_Tip], Source={StaticResource Loc}}">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE767;" FontSize="14" />
-                        <TextBlock Text="{Binding [HeaderRebuildAudioBtn_Text], Source={StaticResource Loc}}" />
-                    </StackPanel>
-                </Button>
-                <!-- Disconnect (shown only while connected) -->
-                <Button x:Name="DisconnectButton"
-                        Click="Disconnect_Click"
-                        Visibility="Collapsed">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE8CD;" FontSize="14" />
-                        <TextBlock Text="{Binding [HeaderDisconnectBtn_Text], Source={StaticResource Loc}}" />
-                    </StackPanel>
-                </Button>
-            </StackPanel>
+            <!-- Dynamic overflow keeps recovery controls reachable in narrow windows. -->
+            <CommandBar Grid.Row="1" Grid.ColumnSpan="3" Margin="0,12,0,0"
+                        Background="Transparent" DefaultLabelPosition="Right"
+                        HorizontalAlignment="Stretch" IsDynamicOverflowEnabled="True">
+                <AppBarButton x:Name="RepairButton" Click="Repair_Click" Visibility="Collapsed"
+                              Label="{Binding [HeaderRepairBtn_Text], Source={StaticResource Loc}}">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE72C;" /></AppBarButton.Icon>
+                </AppBarButton>
+                <AppBarButton x:Name="RebuildAudioButton" Click="RebuildAudio_Click" Visibility="Collapsed"
+                              Label="{Binding [HeaderRebuildAudioBtn_Text], Source={StaticResource Loc}}">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE767;" /></AppBarButton.Icon>
+                </AppBarButton>
+                <AppBarButton x:Name="DisconnectButton" Click="Disconnect_Click" Visibility="Collapsed">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE8CD;" /></AppBarButton.Icon>
+                </AppBarButton>
+                <AppBarButton x:Name="PairButton" Click="Pair_Click" Visibility="Collapsed"
+                              Label="{Binding [PairAirPods_Action], Source={StaticResource Loc}}">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE702;" /></AppBarButton.Icon>
+                </AppBarButton>
+                <AppBarButton Click="Debug_Click" Label="{Binding [Debug_Open], Source={StaticResource Loc}}">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE943;" /></AppBarButton.Icon>
+                </AppBarButton>
+                <CommandBar.SecondaryCommands>
+                    <AppBarButton Click="SoundSettings_Click" Label="{Binding [SoundSettings_Action], Source={StaticResource Loc}}">
+                        <AppBarButton.Icon><FontIcon Glyph="&#xE713;" /></AppBarButton.Icon>
+                    </AppBarButton>
+                </CommandBar.SecondaryCommands>
+            </CommandBar>
 
             <!-- Shown after a rename: the OS only reflects the new name on the
                  next connect. Title/Subtitle are set (localized) in code. -->

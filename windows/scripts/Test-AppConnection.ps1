@@ -31,6 +31,7 @@ try {
             $summary=[ordered]@{
                 utc=[DateTime]::UtcNow.ToString('o');connected=$message.connected
                 transport=$message.connection_transport;status=$message.transport_status
+                if820_available=$message.if820_available;auto_connect=$message.auto_connect;pairing=$message.pairing
                 left=$message.battery.left;right=$message.battery.right;case=$message.battery.case
                 anc=$message.anc;mic_available=$message.mic_available;mic_recording=$message.mic_recording
                 model=$message.model;firmware=$message.firmware

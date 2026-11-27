@@ -357,6 +357,7 @@ static void aacp_init_timer_handler(btstack_timer_source_t *timer){
         case AACP_INIT_SETTLING:
             aacp_init_phase = AACP_INIT_READY;
             printf("[AACP] initialization settled; notifications subscribed\n");
+            external_control_diagnostic("AACP initialization settled; notifications subscribed");
             aacp_notification_deadline = btstack_run_loop_get_time_ms() + 30000;
             aacp_arm_telemetry_timer(2000);
             heart_rate_set_connected(true, btstack_run_loop_get_time_ms());
@@ -558,6 +559,7 @@ static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
                     }
                     if (status != ERROR_CODE_SUCCESS) {
                         printf("[AACP] channel open FAILED: status 0x%02x\n", status);
+                        external_control_diagnostic("AACP channel open failed: status 0x%02x",status);
                         aacp_cid       = 0;
                         aacp_connected = false;
                         aacp_schedule_retry();
@@ -569,6 +571,7 @@ static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
                     att_bridge_set_peer(aacp_addr, true);
                     printf("[AACP] channel OPEN cid 0x%04x remote_mtu %u — starting handshake\n",
                            cid, l2cap_event_channel_opened_get_remote_mtu(packet));
+                    external_control_diagnostic("AACP channel open, remote MTU %u; starting handshake",aacp_remote_mtu);
                     aacp_queue_init_sequence();
                     break;
                 }
@@ -583,6 +586,7 @@ static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
                     aacp_cancel_session_timers();
                     aacp_got_control = false;
                     printf("[AACP] channel CLOSED\n");
+                    external_control_diagnostic("AACP channel closed");
                     aacp_cid       = 0;
                     aacp_connected = false;
                     aacp_tx_head   = 0;

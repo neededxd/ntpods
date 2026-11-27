@@ -244,4 +244,26 @@
   <data name="HeartRateOsc_WaitingForReading" xml:space="preserve"><value>Esperando una lectura reciente de la frecuencia cardíaca.</value></data>
   <data name="HeartRateOsc_Sending" xml:space="preserve"><value>Enviando pulsaciones en directo a VRChat mediante OSC.</value></data>
   <data name="HeartRateOsc_Error" xml:space="preserve"><value>No se pudo enviar mediante OSC. Reintentando…</value></data>
+  <data name="PairAirPods_Action" xml:space="preserve"><value>Emparejar AirPods de nuevo</value></data>
+  <data name="PairAirPods_Title" xml:space="preserve"><value>Emparejar AirPods con este adaptador</value></data>
+  <data name="PairAirPods_Instructions" xml:space="preserve"><value>La conexión está en pausa. Coloca ambos AirPods en el estuche abierto. Toca dos veces la parte frontal hasta que la luz parpadee en blanco.&#10;&#10;Volver a emparejar conserva los AirPods seleccionados y renueva su emparejamiento guardado con este adaptador. Si no hay un dispositivo guardado, busca AirPods.&#10;&#10;Emparejar otros AirPods busca otro par y sustituye el dispositivo seleccionado del adaptador.&#10;&#10;Los emparejamientos con otros dispositivos no cambian. Cancelar vuelve a conectar solo si había una conexión activa antes de abrir este diálogo.</value></data>
+  <data name="PairAirPods_Confirm" xml:space="preserve"><value>Volver a emparejar</value></data>
+  <data name="PairAirPods_Different" xml:space="preserve"><value>Emparejar otros</value></data>
+  <data name="PairAirPods_Cancel" xml:space="preserve"><value>Cancelar</value></data>
+  <data name="Connection_Stop" xml:space="preserve"><value>Detener reintentos</value></data>
+  <data name="SoundSettings_Action" xml:space="preserve"><value>Configuración de sonido de Windows</value></data>
+  <data name="AutoConnect_Header" xml:space="preserve"><value>Conectar automáticamente al enchufar el IF820</value></data>
+  <data name="AutoConnect_Hint" xml:space="preserve"><value>Desactiva esta opción para iniciar las conexiones manualmente. El audio actual sigue reproduciéndose.</value></data>
+  <data name="Debug_Open" xml:space="preserve"><value>Registro de depuración</value></data>
+  <data name="Debug_Title" xml:space="preserve"><value>Registro de depuración</value></data>
+  <data name="Debug_Pause" xml:space="preserve"><value>Pausar</value></data>
+  <data name="Debug_Resume" xml:space="preserve"><value>Reanudar</value></data>
+  <data name="Debug_Clear" xml:space="preserve"><value>Limpiar vista</value></data>
+  <data name="Debug_Copy" xml:space="preserve"><value>Copiar registro</value></data>
+  <data name="Debug_AutoScroll" xml:space="preserve"><value>Desplazamiento automático</value></data>
+  <data name="Debug_Hint" xml:space="preserve"><value>Diagnóstico en directo de la aplicación y el adaptador. Los registros permanecen en este PC; revisa los datos del dispositivo antes de copiarlos. Limpiar vista no borra los archivos.</value></data>
+  <data name="Debug_Copied" xml:space="preserve"><value>Registro visible copiado.</value></data>
+  <data name="Debug_CopyFailed" xml:space="preserve"><value>No se pudo copiar el registro.</value></data>
+  <data name="Debug_LiveStatus" xml:space="preserve"><value>En directo · {0} líneas · hasta 2000 líneas recientes</value></data>
+  <data name="Debug_PausedStatus" xml:space="preserve"><value>Pausado · {0} líneas</value></data>
 </root>

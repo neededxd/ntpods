@@ -45,6 +45,9 @@ impl Driver {
     pub fn att_diag(&self) -> io::Result<(i32,u32,u32,i32,u32)> { match self {
         Self::Windows(d)=>d.att_diag(), Self::If820(d)=> { let s=d.snapshot().value; Ok((0,s["att_registered"].as_bool().unwrap_or(false) as u32,s["att_incoming"].as_u64().unwrap_or(0) as u32,s["att_error"].as_i64().unwrap_or(0) as i32,s["att_ready"].as_bool().unwrap_or(false) as u32)) } } }
     pub fn host_status(&self) -> Option<crate::if820::HostStatus> { match self { Self::If820(d)=>Some(d.snapshot()),_=>None } }
+    pub fn if820_alive(&self) -> bool { matches!(self, Self::If820(d) if d.alive() && d.snapshot().received.elapsed()<std::time::Duration::from_secs(8)) }
+    pub fn pair_airpods(&self, new_device: bool) -> io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":if new_device {"pair"} else {"repair_pairing"}})),_=>Err(io::Error::new(io::ErrorKind::Unsupported,"Pair AirPods requires the IF820 dongle")) } }
+    pub fn flush_if820_controls(&self) { if let Self::If820(d)=self { d.flush_controls(); } }
     pub fn mic_mode(&self,auto:bool,manual:bool)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"mic_mode","auto":auto,"manual":manual})),_=>Ok(()) } }
     pub fn disconnect(&self)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"disconnect"})),_=>Ok(()) } }
     pub fn reconnect(&self)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"reconnect"})),_=>Ok(()) } }

@@ -55,6 +55,7 @@ public sealed partial class TrayMenuView : UserControl
         MuteText.Text = Localize.Get(s.Muted ? "Action_Unmute" : "Action_Mute");
         OpenText.Text = Localize.Get("Action_Open");
         QuitText.Text = Localize.Get("Action_Quit");
+        DebugText.Text = Localize.Get("Debug_Open");
     }
 
     private static Visibility Check(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
@@ -72,4 +73,5 @@ public sealed partial class TrayMenuView : UserControl
     private void Mute_Click(object s, RoutedEventArgs e) => Fire(() => OnMute?.Invoke());
     private void Open_Click(object s, RoutedEventArgs e) => Fire(() => OnOpen?.Invoke());
     private void Quit_Click(object s, RoutedEventArgs e) => Fire(() => OnQuit?.Invoke());
+    private void Debug_Click(object s, RoutedEventArgs e) => Fire(DebugWindow.ShowCurrent);
 }
