@@ -1258,6 +1258,9 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
             // auto-reconnect on our own (a prompt is required).
             ctx.connect_requested.store(false, Ordering::Relaxed);
             ctx.user_disconnected.store(true, Ordering::Relaxed);
+            // Disconnect cancels an older queued repair. A later Connect must
+            // not recover successfully and then replay that obsolete request.
+            ctx.wants_reconnect.store(false, Ordering::Relaxed);
             ctx.clear_link();ctx.push_state();
             if let Some(d)=ctx.driver_cell.lock().unwrap().clone().filter(|d|d.is_if820()) { let _=d.disconnect(); d.close_if820(); }
             ctx.hr_db.end_session();
@@ -1450,6 +1453,12 @@ fn run_receiver(ctx: Ctx) {
             }
             thread::sleep(Duration::from_millis(500));
             continue;
+        }
+        // Opening a fresh transport already fulfils any repair queued before
+        // this attempt. Consume it here, not after connect(): a genuinely new
+        // repair requested during the attempt must remain pending.
+        if ctx.wants_reconnect.swap(false, Ordering::Relaxed) {
+            log("run_receiver: pending repair satisfied by fresh transport attempt");
         }
         let driver = match driver::Driver::open() {
             Ok(d) => {

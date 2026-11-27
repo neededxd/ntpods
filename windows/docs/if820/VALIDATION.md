@@ -201,6 +201,36 @@ was installed with all 575 payload files verified. Previously active monitoring
 and user-enabled sharing were restored; fresh readings and local sending resumed.
 In-game glyph rendering was not independently observed.
 
+## Pairing recovery and obsolete repair requests: 27 November 2026
+
+A later connection failure reproduced with healthy USB interfaces and a working
+Bluetooth radio. The standalone diagnostic observed successful ACL connection,
+authentication error `0x17` (repeated attempts), then AVDTP security refusal
+`0x66`. After stopping retries and a case cooldown, one attempt instead returned
+authentication failure `0x05`. The saved peer and bond files had not been erased;
+why the existing bond stopped being accepted was not established.
+
+The old bond was backed up locally, the selected peer address preserved, and
+the same AirPods paired again while the case flashed white. Pairing and
+authentication both returned success, followed by audio and AACP connection.
+No factory reset, firmware change, driver or Secure Boot change was needed.
+The user confirmed normal sound in both earbuds without repeated chimes.
+
+Recovery also exposed an independent daemon bug: a Repair Connection command
+queued during unsuccessful attempts survived until a later successful session,
+then immediately tore that session down. Fresh transport attempts now consume
+older repair requests before opening; explicit Disconnect cancels them too.
+A genuinely newer repair requested during an attempt remains pending.
+
+The release build and existing 33 daemon tests passed. Installation verified all
+575 payload files and preserved the standalone companion. A new app launch
+reused the repaired bond successfully with battery telemetry, streaming audio,
+active volume synchronization and zero reported control drops. The queued-flag
+change was source-reviewed; the exact failed-attempt/repair race was not induced
+again on the user's hardware. Automatic authentication-failure backoff is not
+part of this fix. Pairing backups and diagnostic logs remain local and excluded
+from Git.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.
