@@ -32,6 +32,35 @@ There are two separate possible changes:
 
 The host already supports AAC-ELD playback. Codec frame duration, queue capacity and prefill are different quantities; none is a measured end-to-end latency. Reducing buffering may reintroduce the audio breakup corrected during integration. Keep the current stable defaults until measurements demonstrate a useful improvement without unacceptable dropouts.
 
+### Playback investigation: 27 November 2026
+
+A user-provided 12-minute log showed two short stream interruptions while the
+radio, AACP and USB playback remained connected. Each interruption added twelve
+failed media sends; the USB drop/overrun counters and host underrun counter
+remained zero. An offline reproduction using the configured FDK-AAC encoder
+found that the old estimated-size packet assembly can exceed its 986-byte
+payload budget. A packet exceeding the negotiated Bluetooth limit would be
+rejected repeatedly before entering suspend/restart recovery. However, the live
+updated connection negotiated a 1011-byte limit, larger than the fixture's
+997-byte maximum. The fixture therefore proves a packing defect, but does not
+establish the cause of the historical failed sends. New failure diagnostics
+record the status, packet length and negotiated limit needed to distinguish
+oversized packets from transport congestion.
+
+The same log contains **140–240 ms of actual queued host PCM**, averaging about
+171 ms. Its queue stays elevated after recovery rather than returning to the
+40 ms startup prefill. An installed-app startup log also shows a full queue
+before the first media packet is sent. Preventing stale pre-start/recovery PCM
+from becoming a permanent backlog is therefore a separate, conservative
+latency correction; it does not require reducing the existing queue capacity or
+prefill. See [validation](VALIDATION.md) for the tests and deployment status of
+these corrections.
+
+Those queue durations are only one part of the path. Neither a perceived
+play/pause delay nor the host queue counter establishes acoustic end-to-end
+latency. A quantitative claim about total latency still needs synchronized
+playback and acoustic capture; additional buffer reductions remain experimental.
+
 Recommended sequence: first implement a motion diagnostics page and reliable gesture detection, then explicit action mappings. Independently measure idle resume and continuous latency before deciding which audio setting is useful. Keep both additions as separately reviewable changes from the existing IF820 transport.
 
 ## Reference revision

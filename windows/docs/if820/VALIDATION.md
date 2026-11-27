@@ -375,6 +375,68 @@ recorded by the workflow on the relocation commit.
 Earlier physical validation entries describe the binaries used at the time.
 This source relocation did not flash hardware or replace the installed app.
 
+## Intermittent playback and queued latency: 27 November 2026
+
+A 12-minute user-provided log contained two new bursts of twelve failed media
+sends, followed by stream recovery. The reported false-to-true streaming
+intervals were approximately 262 ms and 994 ms. USB drop/overrun counters and
+the host underrun counter remained zero. The bursts were 193 seconds apart;
+two observations do not establish a fixed periodic fault.
+
+An offline reproduction using the production 265 kbit/s, 48 kHz stereo,
+480-sample AAC-ELD configuration produced **29 oversized packets** in 120,000
+access units (20 minutes of deterministic test audio). The old 400-byte estimate
+allowed packets of 987–997 bytes despite a 986-byte payload budget. The host's
+existing failure path retries an unsuccessful packet before suspend/restart
+recovery. The historical logs omitted failed-send status and packet size, so
+the exact cause of those failures remains unconfirmed. In particular, the live
+updated connection reports a **1011-byte negotiated payload limit**: the
+fixture's largest packet would fit that Bluetooth limit despite violating the
+host's intended 986-byte budget. Do not present this fixture as a reproduction
+of the historical Bluetooth rejection.
+
+The correction encodes to a separate bounded buffer, checks each actual access
+unit against the media payload limit and carries an unfitting unit into the
+next packet. It preserves codec settings, access-unit order and sequence, and
+advances RTP time only for frames successfully sent. New diagnostics include
+failed-send status, payload size and limit. Stale send-ready events cannot send
+an empty packet.
+
+The log also showed 140–240 ms of queued PCM, averaging 171 ms. Startup and
+recovery could fill the queue before streaming and retain that delay. PCM now
+waits for an active stream before entering the host queue; a confirmed fresh
+START discards stale queued PCM and restores the existing 40 ms prefill.
+Repeated START notifications preserve active audio. The 24-slot capacity,
+bitrate and normal prefill remain unchanged; no continuous resampling or
+aggressive buffer reduction is introduced. Intentional boundary discards are
+reported separately from overflow loss, and `queued_ms` exposes actual host
+buffer occupancy.
+
+The codec regression decoded all **120,000 access units** in order, with an
+encoded-byte hash matching the source stream, correct 12-bit sequence wrapping
+and frame-based RTP accounting. The 29 previously oversized combinations were
+carried without truncation. Exact-fit and smaller-payload boundary checks also
+passed. The production fill function also passed an independent-encoder
+comparison through 6,000 input frames, including actual deferred-frame handling,
+exactly-once PCM/pacing accounting and a smaller 384-byte payload case.
+
+The complete host build/self-tests and stream-recovery tests passed. START
+boundary tests cover paused input, full/partial queued audio, duplicate START,
+unchanged prefill, overflow/underflow and preservation of bridge control frames.
+The staged installation's **577 files** were hash-verified. Local evidence is
+`logs/playback-fix-build.log` and `logs/eld-packing-repro/output.txt`.
+
+These offline results do not measure acoustic end-to-end latency or establish
+long-running wireless reliability.
+
+After the user approved installation, all 577 installed files were verified and
+the existing bond reconnected automatically after one initially rejected
+connection attempt. Initial live host queue measurements were approximately
+**30–45 ms**, versus 140–240 ms in the supplied log. The user confirmed
+**"Clear audio, and noticeably more responsive."** No firmware was flashed.
+Live packet-error monitoring continues to distinguish a fixed packing defect
+from the unconfirmed cause of the earlier interruptions.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

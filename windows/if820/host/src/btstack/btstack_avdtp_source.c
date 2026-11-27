@@ -53,8 +53,10 @@
 #include "btstack_aacp.h"
 #include "../att_bridge.h"
 #include "../stream_recovery.h"
+#include "../aaceld_packetizer.h"
 #include "../volume_sync.h"
 #include "../external_control.h"
+#include "../audio_bridge.h"
 #include "classic/device_id_server.h"
 
 #include "../pico_w_led.h"
@@ -332,19 +334,34 @@ static const char * codec_name_for_type(avdtp_media_codec_type_t codec_type){
 
 static struct {
     uint64_t received, consumed, dropped, underrun, priming;
+    uint64_t paused_discarded, start_discarded, bridge_start_discarded;
     uint32_t sent, send_errors, timer_gap_max, report_at, report_until;
 } playback_stats;
 static bool media_send_retry;
+// FDK reports a maximum of 1536 bytes for a stereo AAC-ELD access unit. Encode
+// separately from the RTP payload: a guessed average size is not an MTU bound.
+static uint8_t aaceld_pending_unit[1536];
+static uint16_t aaceld_pending_size;
+static uint8_t media_last_send_status;
+static bool media_send_failure_reported;
+static void aaceld_pending_reset(void) { aaceld_pending_size = 0; }
 
 static bool send_media_payload(uint8_t *payload, uint16_t length){
     uint8_t status = a2dp_source_stream_send_media_payload_rtp(media_tracker.avdtp_cid,
         media_tracker.local_seid, 0, media_tracker.rtp_timestamp, payload, length);
     if (status != ERROR_CODE_SUCCESS){
         playback_stats.send_errors++;
+        if (!media_send_failure_reported || media_last_send_status != status) {
+            external_control_diagnostic("Media send failed: status=0x%02x payload=%u limit=%d", status,
+                length, avdtp_max_media_payload_size(media_tracker.avdtp_cid, media_tracker.local_seid));
+        }
+        media_last_send_status = status;
+        media_send_failure_reported = true;
         media_send_retry = true;
         return false;
     }
     media_send_retry = false;
+    media_send_failure_reported = false;
     playback_stats.sent++;
     return true;
 }
@@ -580,11 +597,34 @@ void audio_playback_gain_boundary(void){
     media_tracker.codec_storage_count=0;
     media_tracker.codec_ready_to_send=0;
     media_send_retry=false;
+    aaceld_pending_reset();
     playback_priming=true;
+}
+
+// A new accepted Bluetooth START must begin with current PCM. Buffering while
+// negotiation or recovery is paused otherwise fills all 240 ms and leaves that
+// delay in place indefinitely. Repeated START notifications are not boundaries.
+static bool audio_playback_prepare_start(bool already_streaming){
+    if (already_streaming) return false;
+    uint32_t buffered = queue_get_level(&ready_queue) * (slot_frame_int16 / 2)
+                      + (filling_slot_valid ? filling_offset / 2 : 0);
+    uint32_t bridge_buffered = audio_bridge_discard_playback();
+    playback_stats.start_discarded += buffered;
+    playback_stats.bridge_start_discarded += bridge_buffered;
+    printf("[PLAY] start boundary: queued_discard=%u bridge_discard=%u prefill=40ms\n", buffered, bridge_buffered);
+    external_control_diagnostic("PLAY start boundary: queued_discard=%u bridge_discard=%u prefill=40ms", buffered, bridge_buffered);
+    audio_slot_queue_configure(slot_frame_int16 / 2);
+    playback_priming = true;
+    aaceld_pending_reset();
+    return true;
 }
 
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
     playback_stats.received += stereo_pair_count;
+    if (!is_streaming){
+        playback_stats.paused_discarded += stereo_pair_count;
+        return;
+    }
     uint16_t remaining = stereo_pair_count * 2; // total int16_t values
     uint16_t src_offset = 0;
 
@@ -658,11 +698,23 @@ static void audio_slot_release(uint8_t slot_idx) {
 int audio_slot_buffer_self_test(void){
     int16_t pcm[960];
     uint8_t slot;
+    bool was_streaming = is_streaming, was_usb_streaming = is_usb_streaming;
+    bool was_priming = playback_priming;
     audio_slot_queue_init();
     audio_slot_queue_configure_with_count(480, AUDIO_SLOT_COUNT_ELD);
     memset(&playback_stats, 0, sizeof(playback_stats));
     is_usb_streaming = true;
-    playback_priming = true;
+    is_streaming = false;
+    memset(pcm, 0, sizeof(pcm));
+    // USB may be playing throughout Bluetooth negotiation. Do not acquire the
+    // complete 240 ms queue before the first accepted START.
+    for(unsigned frame=0;frame<AUDIO_SLOT_COUNT_ELD+1;frame++) audio_slot_push_samples(pcm,480);
+    btstack_assert(queue_get_level(&ready_queue)==0 && !filling_slot_valid);
+    btstack_assert(playback_stats.received==(AUDIO_SLOT_COUNT_ELD+1)*480);
+    btstack_assert(playback_stats.paused_discarded==playback_stats.received);
+    btstack_assert(audio_playback_prepare_start(false) && playback_priming);
+    is_streaming = true;
+    memset(&playback_stats, 0, sizeof(playback_stats));
     // Three available frames must remain queued while 40ms prefill builds.
     for (unsigned frame=1; frame<=3; frame++){
         for (unsigned i=0;i<960;i++) pcm[i]=(int16_t)frame;
@@ -688,10 +740,41 @@ int audio_slot_buffer_self_test(void){
     for(unsigned frame=0;frame<AUDIO_SLOT_COUNT_ELD+1;frame++) audio_slot_push_samples(pcm,480);
     btstack_assert(queue_get_level(&ready_queue)==AUDIO_SLOT_COUNT_ELD);
     btstack_assert(playback_stats.dropped==480);
-    is_usb_streaming=false;
+    // An already-active START cannot erase buffered audio or re-prime it.
+    playback_priming=false;
+    btstack_assert(!audio_playback_prepare_start(true));
+    btstack_assert(queue_get_level(&ready_queue)==AUDIO_SLOT_COUNT_ELD && !playback_priming);
+    // Recovery discards the old full queue, then restores the same prefill and
+    // capacity. The discard is separate from input overflow and underruns.
+    is_streaming=false;
+    btstack_assert(audio_playback_prepare_start(false));
+    btstack_assert(queue_get_level(&ready_queue)==0 && !filling_slot_valid && playback_priming);
+    btstack_assert(playback_stats.start_discarded==AUDIO_SLOT_COUNT_ELD*480);
+    btstack_assert(playback_stats.dropped==480 && playback_stats.underrun==480);
+    btstack_assert(active_slot_count==AUDIO_SLOT_COUNT_ELD);
+    // A partial last frame must not leak across the same boundary.
+    is_streaming=true;
+    audio_slot_push_samples(pcm,240);
+    btstack_assert(filling_slot_valid && filling_offset==480);
+    is_streaming=false;
+    btstack_assert(audio_playback_prepare_start(false));
+    btstack_assert(!filling_slot_valid && filling_offset==0);
+    btstack_assert(playback_stats.start_discarded==AUDIO_SLOT_COUNT_ELD*480+240);
+    // The fresh stream still waits for 40 ms and preserves the first new data.
+    is_streaming=true;
+    for(unsigned frame=1;frame<=4;frame++){
+        for(unsigned i=0;i<960;i++)pcm[i]=(int16_t)(frame+10);
+        audio_slot_push_samples(pcm,480);
+        btstack_assert(audio_slot_pop(&slot));
+        btstack_assert(slot_pool[slot].data[0]==(frame<4?0:11));
+        audio_slot_release(slot);
+    }
+    is_usb_streaming=was_usb_streaming;
+    is_streaming=was_streaming;
+    playback_priming=was_priming;
     memset(&playback_stats,0,sizeof(playback_stats));
     audio_slot_queue_init();
-    puts("Windows playback prefill, ordered PCM and bounded overflow: PASS");
+    puts("Windows playback START boundaries, prefill, ordered PCM and bounded overflow: PASS");
     return 0;
 }
 
@@ -824,15 +907,23 @@ static void report_playback_statistics(uint32_t now){
     if (now - playback_stats.report_at < 1000) return;
     if (!is_usb_streaming && (int32_t)(playback_stats.report_until - now) <= 0) return;
     playback_stats.report_at = now;
-    printf("[PLAY] input=%llu consumed=%llu drop=%llu underrun=%llu prefill=%llu queue=%u RTP=%u send_errors=%u timer_gap_max=%ums\n",
+    unsigned queued_ms = (unsigned)((queue_get_level(&ready_queue) * (slot_frame_int16 / 2)
+                           + (filling_slot_valid ? filling_offset / 2 : 0)) * 1000u / a2dp_sample_rate());
+    printf("[PLAY] input=%llu consumed=%llu drop=%llu underrun=%llu prefill=%llu queue=%u RTP=%u send_errors=%u timer_gap_max=%ums queued_ms=%u\n",
            (unsigned long long)playback_stats.received, (unsigned long long)playback_stats.consumed,
            (unsigned long long)playback_stats.dropped, (unsigned long long)playback_stats.underrun,
            (unsigned long long)playback_stats.priming, queue_get_level(&ready_queue),
-           playback_stats.sent, playback_stats.send_errors, playback_stats.timer_gap_max);
-    external_control_diagnostic("PLAY input=%llu consumed=%llu drop=%llu underrun=%llu queue=%u RTP=%u send_errors=%u timer_gap_max=%ums",
+           playback_stats.sent, playback_stats.send_errors, playback_stats.timer_gap_max, queued_ms);
+    external_control_diagnostic("PLAY input=%llu consumed=%llu drop=%llu underrun=%llu queue=%u RTP=%u send_errors=%u timer_gap_max=%ums queued_ms=%u",
            (unsigned long long)playback_stats.received,(unsigned long long)playback_stats.consumed,
            (unsigned long long)playback_stats.dropped,(unsigned long long)playback_stats.underrun,
-           queue_get_level(&ready_queue),playback_stats.sent,playback_stats.send_errors,playback_stats.timer_gap_max);
+           queue_get_level(&ready_queue),playback_stats.sent,playback_stats.send_errors,playback_stats.timer_gap_max,queued_ms);
+    // Separate intentional paused/start-boundary discards from overflow loss.
+    // Bridge frames are discarded before received is incremented above.
+    external_control_diagnostic("PLAY boundaries paused_drop=%llu start_drop=%llu bridge_start_drop=%llu",
+        (unsigned long long)playback_stats.paused_discarded,
+        (unsigned long long)playback_stats.start_discarded,
+        (unsigned long long)playback_stats.bridge_start_discarded);
 }
 
 bool get_allow_switch_slot(){
@@ -933,13 +1024,31 @@ static int fill_aac_audio_buffer(a2dp_media_sending_context_t *context) {
     out_buf.bufSizes          = &out_size;
     out_buf.bufElSizes        = &out_elem_size;
 
+    // Append a previously encoded unit first. It was consumed from PCM exactly
+    // once; carrying it must not encode it again or advance its sequence twice.
+    if (cur_codec == 4 && aaceld_pending_size) {
+        int appended = aaceld_append_access_unit(context->codec_storage, sizeof(context->codec_storage),
+            &context->codec_storage_count, &context->codec_num_frames, &aaceld_frame_sequence,
+            aaceld_pending_unit, aaceld_pending_size, (uint16_t)context->max_media_payload_size);
+        if (appended == AACELD_APPEND_FULL) return 0;
+        if (appended == AACELD_APPEND_INVALID) {
+            external_control_diagnostic("AAC-ELD access unit too large: bytes=%u payload_limit=%d; reconnect required",
+                aaceld_pending_size, context->max_media_payload_size);
+            aaceld_pending_reset();
+            return -1;
+        }
+        aaceld_pending_reset();
+    }
+
     // AAC-ELD: Apple per-frame header (BTAudioHALPlugin adds "AAC-ELD Size Header")
     int aaceld_hdr_size = (cur_codec == 4) ? 4 : 0;
 
-    // For AAC-ELD, reserve enough space for a full frame (~350 bytes + header)
+    // This threshold controls batching only. Actual access-unit bounds are
+    // checked after encoding, and an unfitting unit is carried intact.
     int min_space = (cur_codec == 4) ? 400 : (aaceld_hdr_size + 50);
     while (context->samples_ready >= num_audio_samples_per_aac_buffer &&
-           (context->max_media_payload_size - context->codec_storage_count) > min_space) {
+           ((cur_codec == 4 && context->codec_storage_count == 0) ||
+            (context->max_media_payload_size - context->codec_storage_count) > min_space)) {
 
         uint8_t slot_idx;
         if (!audio_slot_pop(&slot_idx)) break;
@@ -949,8 +1058,8 @@ static int fill_aac_audio_buffer(a2dp_media_sending_context_t *context) {
         in_ptr               = slot_pool[slot_idx].data;
         in_size              = required_samples * sizeof(int16_t);
         in_args.numInSamples = required_samples;
-        out_ptr              = &context->codec_storage[hdr_offset];
-        out_size             = sizeof(context->codec_storage) - hdr_offset;
+        out_ptr              = cur_codec == 4 ? aaceld_pending_unit : &context->codec_storage[hdr_offset];
+        out_size             = cur_codec == 4 ? sizeof(aaceld_pending_unit) : sizeof(context->codec_storage) - hdr_offset;
         out_buf.bufs         = &out_ptr;
         out_buf.bufSizes     = &out_size;
         AACENC_ERROR err;
@@ -959,33 +1068,144 @@ static int fill_aac_audio_buffer(a2dp_media_sending_context_t *context) {
             printf("Error in AAC encoding %d, storage=%d/%d, out_size=%d\n",
                    err, context->codec_storage_count, (int)sizeof(context->codec_storage), out_size);
             audio_slot_release(slot_idx);
+            if (cur_codec == 4) {
+                external_control_diagnostic("AAC-ELD encode failed: status=0x%x; reconnect required", err);
+                return -1;
+            }
             break;
         }
 
-        // Add Apple AAC-ELD Size Header per frame
-        if (cur_codec == 4 && out_args.numOutBytes > 0) {
-            uint16_t seq = aaceld_frame_sequence;
-            aaceld_frame_sequence = (aaceld_frame_sequence + 1) & 0x0FFF;  // 12-bit wrap
-            uint16_t au_size = out_args.numOutBytes;
-            context->codec_storage[context->codec_storage_count + 0] = 0xB0 | ((seq >> 8) & 0x0F);
-            context->codec_storage[context->codec_storage_count + 1] = seq & 0xFF;
-            context->codec_storage[context->codec_storage_count + 2] = 0x10 | ((au_size >> 8) & 0x0F);
-            context->codec_storage[context->codec_storage_count + 3] = au_size & 0xFF;
-            context->codec_storage_count += 4 + out_args.numOutBytes;
-        } else {
+        if (cur_codec != 4) {
             context->codec_storage_count += out_args.numOutBytes;
+            context->codec_num_frames++;
         }
 
         total_samples_read += num_audio_samples_per_aac_buffer;
-        context->codec_num_frames++;
         context->samples_ready -= num_audio_samples_per_aac_buffer;
 
         audio_slot_release(slot_idx);
+
+        if (cur_codec == 4 && out_args.numOutBytes > 0) {
+            aaceld_pending_size = (uint16_t)out_args.numOutBytes;
+            int appended = aaceld_append_access_unit(context->codec_storage, sizeof(context->codec_storage),
+                &context->codec_storage_count, &context->codec_num_frames, &aaceld_frame_sequence,
+                aaceld_pending_unit, aaceld_pending_size, (uint16_t)context->max_media_payload_size);
+            if (appended == AACELD_APPEND_FULL) break;
+            if (appended == AACELD_APPEND_INVALID) {
+                external_control_diagnostic("AAC-ELD access unit too large: bytes=%u payload_limit=%d; reconnect required",
+                    aaceld_pending_size, context->max_media_payload_size);
+                aaceld_pending_reset();
+                return -1;
+            }
+            aaceld_pending_reset();
+        }
 
         // AAC-ELD: max 3 frames per RTP packet
         if (cur_codec == 4 && context->codec_num_frames >= 3) break;
     }
     return total_samples_read;
+}
+
+// Exercise the production fill/carry/pacing path against an independent FDK
+// encoder, without starting Bluetooth or opening any device. The separate
+// packetizer regression decodes the same class of deterministic access units.
+void aaceld_test_make_pcm(unsigned n, uint32_t *random, int16_t pcm[960]);
+int aaceld_production_fill_self_test(void) {
+    int result = 0;
+    HANDLE_AACENCODER reference = NULL;
+    uint8_t expected[16][1536]; uint16_t expected_size[16];
+    int16_t pcm[960];
+    uint8_t reference_bytes[1536];
+    unsigned carries = 0;
+    int saved_codec = cur_codec;
+    bool saved_streaming = is_streaming, saved_usb_streaming = is_usb_streaming, saved_priming = playback_priming;
+    int saved_sample_rate = current_sample_rate;
+    uint16_t saved_frame_samples = acc_num_simples;
+    AACENC_InfoStruct saved_info = aacinf;
+    a2dp_media_sending_context_t context = {0};
+#define FILL_CHECK(test) do { if (!(test)) { fprintf(stderr, "AAC-ELD production fill failed at line %d: %s\n", __LINE__, #test); result = 1; goto fill_done; } } while (0)
+    FILL_CHECK(handleAAC == NULL);
+    struct { AACENC_PARAM key; UINT value; } params[] = {
+        {AACENC_AOT,39}, {AACENC_BITRATE,265000}, {AACENC_SAMPLERATE,48000},
+        {AACENC_CHANNELMODE,MODE_2}, {AACENC_GRANULE_LENGTH,480}, {AACENC_SBR_MODE,0},
+        {AACENC_BITRATEMODE,0}, {AACENC_AFTERBURNER,0}, {AACENC_TRANSMUX,TT_MP4_RAW}
+    };
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        FILL_CHECK(aacEncOpen(&handleAAC, 0x01, 2) == AACENC_OK);
+        FILL_CHECK(aacEncOpen(&reference, 0x01, 2) == AACENC_OK);
+        for (unsigned p = 0; p < sizeof(params)/sizeof(params[0]); ++p) {
+            FILL_CHECK(aacEncoder_SetParam(handleAAC, params[p].key, params[p].value) == AACENC_OK);
+            FILL_CHECK(aacEncoder_SetParam(reference, params[p].key, params[p].value) == AACENC_OK);
+        }
+        FILL_CHECK(aacEncEncode(handleAAC, NULL, NULL, NULL, NULL) == AACENC_OK);
+        FILL_CHECK(aacEncEncode(reference, NULL, NULL, NULL, NULL) == AACENC_OK);
+        FILL_CHECK(aacEncInfo(handleAAC, &aacinf) == AACENC_OK);
+        cur_codec = 4; current_sample_rate = 48000; acc_num_simples = 480;
+        audio_slot_queue_init(); audio_slot_queue_configure_with_count(480, AUDIO_SLOT_COUNT_ELD);
+        playback_priming = false; is_usb_streaming = true; is_streaming = true;
+        memset(&playback_stats, 0, sizeof(playback_stats));
+        memset(&context, 0, sizeof(context));
+        context.max_media_payload_size = pass == 0 ? 986 : 384;
+        aaceld_pending_reset(); aaceld_frame_sequence = 1;
+        uint32_t random = 0x12345678;
+        unsigned produced = 0, received = 0, count = pass == 0 ? 6000 : 10;
+        for (unsigned n = 0; n < count + 8; ++n) {
+            if (n < count) {
+                aaceld_test_make_pcm(n, &random, pcm);
+                if (pass == 1) memset(pcm, 0, sizeof(pcm));
+                void *input = pcm, *output = reference_bytes;
+                int in_id = IN_AUDIO_DATA, out_id = OUT_BITSTREAM_DATA, in_size = sizeof(pcm), out_size = sizeof(reference_bytes), in_element = 2, out_element = 1;
+                AACENC_BufDesc in = {1,&input,&in_id,&in_size,&in_element}, out = {1,&output,&out_id,&out_size,&out_element};
+                AACENC_InArgs in_args = {960,0}; AACENC_OutArgs out_args = {0};
+                FILL_CHECK(aacEncEncode(reference, &in, &out, &in_args, &out_args) == AACENC_OK);
+                if (out_args.numOutBytes) {
+                    FILL_CHECK(produced - received < 16 && out_args.numOutBytes <= sizeof(reference_bytes));
+                    expected_size[produced % 16] = (uint16_t)out_args.numOutBytes;
+                    memcpy(expected[produced % 16], reference_bytes, out_args.numOutBytes);
+                    produced++;
+                }
+                audio_slot_push_samples(pcm, 480);
+                context.samples_ready += 480;
+            }
+            FILL_CHECK(fill_aac_audio_buffer(&context) >= 0);
+            if (aaceld_pending_size) carries++;
+            if (context.codec_num_frames && (aaceld_pending_size || context.codec_num_frames >= 3 ||
+                context.max_media_payload_size - context.codec_storage_count <= 400 || n >= count)) {
+                FILL_CHECK(context.codec_storage_count <= context.max_media_payload_size);
+                unsigned offset = 0, packet_frames = 0;
+                while (offset < context.codec_storage_count) {
+                    uint8_t *header = context.codec_storage + offset;
+                    FILL_CHECK(context.codec_storage_count - offset >= 4);
+                    uint16_t sequence = (uint16_t)(((header[0] & 0x0f) << 8) | header[1]);
+                    uint16_t size = (uint16_t)(((header[2] & 0x0f) << 8) | header[3]);
+                    offset += 4;
+                    FILL_CHECK((header[0] & 0xf0) == 0xb0 && (header[2] & 0xf0) == 0x10);
+                    FILL_CHECK(sequence == ((received + 1) & 0x0fff) && received < produced);
+                    FILL_CHECK(size == expected_size[received % 16] && size <= context.codec_storage_count - offset);
+                    FILL_CHECK(memcmp(context.codec_storage + offset, expected[received % 16], size) == 0);
+                    received++; packet_frames++; offset += size;
+                }
+                FILL_CHECK(packet_frames == context.codec_num_frames);
+                context.rtp_timestamp += context.codec_num_frames * acc_num_simples;
+                context.codec_storage_count = context.codec_num_frames = 0;
+            }
+        }
+        FILL_CHECK(received == produced && !aaceld_pending_size && !context.samples_ready);
+        FILL_CHECK(playback_stats.consumed == count * 480 && !playback_stats.dropped && !playback_stats.underrun);
+        FILL_CHECK(context.rtp_timestamp == received * 480 && queue_get_level(&ready_queue) == 0);
+        aacEncClose(&reference); aacEncClose(&handleAAC);
+    }
+    FILL_CHECK(carries > 0);
+    puts("AAC-ELD production fill: deferred AU/pacing/PCM order and small negotiated payload: PASS");
+fill_done:
+    if (reference) aacEncClose(&reference);
+    if (handleAAC) aacEncClose(&handleAAC);
+    aaceld_pending_reset(); cur_codec = saved_codec;
+    is_streaming = saved_streaming; is_usb_streaming = saved_usb_streaming; playback_priming = saved_priming;
+    current_sample_rate = saved_sample_rate; acc_num_simples = saved_frame_samples; aacinf = saved_info;
+    memset(&playback_stats, 0, sizeof(playback_stats));
+#undef FILL_CHECK
+    return result;
 }
 
 #endif
@@ -1060,6 +1280,8 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
                 if (fail_count >= suspend_threshold) {
                     printf("Signal bad suspending stream for recovery (codec=%d, fail=%d)\n",
                            cur_codec, fail_count);
+                    external_control_diagnostic("Media stalled: codec=%d last_status=0x%02x; requesting suspend recovery",
+                        cur_codec, media_last_send_status);
 
                     // Reset AAC-ELD encoder + sequence so both sides start fresh
                     if (cur_codec == 4) {
@@ -1159,9 +1381,12 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
             }
             // Apple AAC-ELD: encode on Core 0 (FDK-AAC not safe for Core 1)
             else if (local_vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && local_codec_id == A2DP_APPLE_CODEC_AAC_ELD) {
-                fill_aac_audio_buffer(context);
+                if (fill_aac_audio_buffer(context) < 0) {
+                    a2dp_demo_timer_pause(context);
+                    return;
+                }
 
-                if (context->codec_num_frames >= 3 ||
+                if (aaceld_pending_size || context->codec_num_frames >= 3 ||
                     (context->codec_num_frames > 0 &&
                      (context->max_media_payload_size - context->codec_storage_count) <= 400)) {
                     context->codec_ready_to_send = 1;
@@ -1178,13 +1403,22 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
 static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
     if (!stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(context))) return;
 
-    // AAC-ELD: max 986 bytes per RTP payload (Apple negotiated limit)
+    // Respect the actual media channel as well as the codec packet limit.
     // AAC-LC/SBC/LDAC: 656 bytes
-    if (cur_codec == 4) {
-        context->max_media_payload_size = 986;
-    } else {
-        context->max_media_payload_size = 0x290;
+    int negotiated = avdtp_max_media_payload_size(context->avdtp_cid, context->local_seid);
+    int codec_limit = cur_codec == 4 ? 986 : 0x290;
+    if (negotiated <= 4) {
+        external_control_diagnostic("PLAY start blocked: invalid media payload limit %d", negotiated);
+        return;
     }
+    if (!audio_playback_prepare_start(context->streaming != 0)) return;
+    context->max_media_payload_size = negotiated < codec_limit ? negotiated : codec_limit;
+    external_control_diagnostic("PLAY started: codec=%d payload_limit=%d negotiated_limit=%d prefill_ms=40",
+        cur_codec, context->max_media_payload_size, negotiated);
+    context->samples_ready = 0;
+    context->time_audio_data_sent = 0;
+    context->acc_num_missed_samples = 0;
+    context->codec_num_frames = 0;
     context->codec_storage_count = 0;
     context->codec_ready_to_send = 0;
     context->streaming = 1;
@@ -1206,6 +1440,7 @@ static void a2dp_demo_timer_pause(a2dp_media_sending_context_t * context){
     stream_recovery_reset(&stream_recovery);
     btstack_run_loop_remove_timer(&suspend_recovery_timer);
     media_send_retry = false;
+    aaceld_pending_reset();
     context->time_audio_data_sent = 0;
     context->acc_num_missed_samples = 0;
     context->samples_ready = 0;
@@ -1905,7 +2140,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             if (media_event_is_current(
                     avdtp_subevent_streaming_can_send_media_packet_now_get_avdtp_cid(packet),
                     avdtp_subevent_streaming_can_send_media_packet_now_get_local_seid(packet)) &&
-                stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(&media_tracker))) {
+                stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(&media_tracker)) &&
+                media_tracker.codec_ready_to_send && media_tracker.codec_storage_count > 0) {
                 a2dp_demo_send_media_packet();
             }
             break;  

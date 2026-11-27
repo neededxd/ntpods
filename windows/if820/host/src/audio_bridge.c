@@ -124,7 +124,22 @@ static void queue_drop_type(frame_queue *q,uint8_t type){
  q->count=keep;
 }
 void audio_bridge_reset_mic(void){if(!initialized)return;EnterCriticalSection(&lock);queue_drop_type(&tx,2);LeaveCriticalSection(&lock);}
-void audio_bridge_discard_playback(void){if(!initialized)return;EnterCriticalSection(&lock);queue_drop_type(&rx,1);LeaveCriticalSection(&lock);}
+static uint32_t queue_discard_playback(frame_queue *q){
+ uint32_t samples=0;
+ for(unsigned i=0;i<q->count;i++){
+  const bridge_frame *frame=&q->frames[(q->head+i)%QUEUE_CAPACITY];
+  if(frame->type==1)samples+=frame->size/4;
+ }
+ queue_drop_type(q,1);
+ return samples;
+}
+uint32_t audio_bridge_discard_playback(void){
+ if(!initialized)return 0;
+ EnterCriticalSection(&lock);
+ uint32_t samples=queue_discard_playback(&rx);
+ LeaveCriticalSection(&lock);
+ return samples;
+}
 static unsigned test_frames;
 static void test_receive(const bridge_frame *f){assert(f->type==3);assert(f->size==4);assert(f->data[2]==1);test_frames++;}
 int audio_bridge_self_test(void){
@@ -137,6 +152,13 @@ int audio_bridge_self_test(void){
  for(unsigned i=0;i<6;i++){f.type=(i%2)?7:2;f.sequence=i;queue_push(&q,&f);}
  queue_drop_type(&q,2);assert(q.count==3);
  for(unsigned i=1;i<6;i+=2)assert(queue_pop(&q,&f)&&f.type==7&&f.sequence==i);
+ // A START boundary discards only old playback. State and gain acknowledgements
+ // stay in order, including when the producer queue wraps around.
+ memset(&q,0,sizeof(q));q.head=QUEUE_CAPACITY-3;
+ for(unsigned i=0;i<8;i++){f.type=(i%2)?(i%4==1?3:8):1;f.size=(i%2)?4:192;f.sequence=i;queue_push(&q,&f);}
+ assert(queue_discard_playback(&q)==192 && q.count==4);
+ assert(queue_discard_playback(&q)==0 && q.count==4);
+ for(unsigned i=1;i<8;i+=2)assert(queue_pop(&q,&f)&&f.sequence==i&&f.type==(i%4==1?3:8));
  memset(&f,0,sizeof(f));f.type=8;f.size=8;f.data[0]=f.data[2]=1;assert(valid_received_frame(&f));
  f.data[1]=1;assert(valid_received_frame(&f));f.data[1]=2;assert(!valid_received_frame(&f));
  f.data[1]=0;f.data[2]=0;assert(!valid_received_frame(&f));f.data[2]=1;f.size=7;assert(!valid_received_frame(&f));
