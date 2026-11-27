@@ -42,6 +42,46 @@ void aaceld_test_make_pcm(unsigned n, uint32_t *random, int16_t pcm[960]) {
 }
 
 typedef struct {
+    uint32_t random;
+    unsigned duration, mode, amplitude, frequency, offset;
+} transient_fixture_t;
+
+// The earlier periodic fixture exceeds the local 986-byte packing policy, but
+// not this AirPods connection's measured 1011-byte negotiated payload limit.
+// Randomized deterministic block transitions also cross that real wire limit.
+static void make_transient_pcm(unsigned n, transient_fixture_t *state, int16_t pcm[960]) {
+    if (--state->duration == 0) {
+        state->duration = 1 + next_random(&state->random) % 170;
+        state->mode = next_random(&state->random) % 10;
+        state->amplitude = next_random(&state->random) % 32768;
+        state->frequency = 20 + next_random(&state->random) % 18000;
+        state->offset = next_random(&state->random) % 400;
+    }
+    for (unsigned i = 0; i < 480; ++i) {
+        double t = (n * 480.0 + i) / 48000.0;
+        int sample;
+        switch (state->mode) {
+            case 0: sample = 0; break;
+            case 1: sample = (int)(sin(t * 6.283185307179586 * state->frequency) * state->amplitude); break;
+            case 2: sample = (int)(next_random(&state->random) & 65535) - 32768; break;
+            case 3: sample = i < state->offset ? (int)(next_random(&state->random) & 65535) - 32768 : 0; break;
+            case 4: sample = (int)(sin(t * 6.283185307179586 * (40 + (n % 113) * 180)) * state->amplitude); break;
+            case 5: sample = n % 5 == 0 ? (int)(next_random(&state->random) & 65535) - 32768 :
+                (int)(sin(t * 6.283185307179586 * 160) * state->amplitude); break;
+            case 6: sample = i % 3 == 0 ? (int)state->amplitude : -(int)state->amplitude; break;
+            case 7: sample = (int)((sin(t * 6.283185307179586 * state->frequency) +
+                sin(t * 6.283185307179586 * state->frequency * 1.23) +
+                sin(t * 6.283185307179586 * state->frequency * .72)) * state->amplitude / 3); break;
+            case 8: sample = (int)(((next_random(&state->random) & 65535) / 65535.0 - .5) * state->amplitude); break;
+            default: sample = i % 50 == state->offset % 50 ? 32767 : 0; break;
+        }
+        pcm[i * 2] = (int16_t)sample;
+        pcm[i * 2 + 1] = state->mode == 2 ? (int16_t)((int)(next_random(&state->random) & 65535) - 32768) :
+            (int16_t)(state->mode == 8 ? -sample : sample);
+    }
+}
+
+typedef struct {
     HANDLE_AACDECODER decoder;
     uint16_t next_sequence;
     unsigned frames, packets;
@@ -102,6 +142,7 @@ int aaceld_packetizer_self_test(void) {
     CHECK(aaceld_append_access_unit(packet, 100, &used, &frames, &sequence, encoded, 50, 986) == AACELD_APPEND_INVALID);
     CHECK(used == 0 && frames == 0 && sequence == 2);
 
+    for (unsigned fixture = 0; fixture < 2; ++fixture) {
     CHECK(aacEncOpen(&encoder, 0x01, 2) == AACENC_OK);
     struct { AACENC_PARAM key; UINT value; } params[] = {
         {AACENC_AOT,39}, {AACENC_BITRATE,265000}, {AACENC_SAMPLERATE,48000},
@@ -119,14 +160,17 @@ int aaceld_packetizer_self_test(void) {
     UCHAR *asc[] = {info.confBuf}; UINT asc_size[] = {info.confSize};
     CHECK(aacDecoder_ConfigRaw(receiver.decoder, asc, asc_size) == AAC_DEC_OK);
     receiver.next_sequence = 1; receiver.byte_hash = 2166136261u;
-    sequence = 1;
+    sequence = 1; used = frames = 0;
     uint32_t random = 0x12345678, source_hash = 2166136261u;
-    unsigned old_bytes = 0, old_frames = 0, old_oversized = 0, carried = 0, encoded_frames = 0;
+    transient_fixture_t transient = {0x12345678, 1, 0, 0, 0, 0};
+    unsigned old_bytes = 0, old_frames = 0, old_oversized = 0, old_over_peer = 0, old_max = 0, carried = 0, encoded_frames = 0;
+    unsigned frame_count = fixture == 0 ? 120000 : 10000;
     // Twenty minutes of deterministic silence, tones, independent noise and
     // abrupt transients. The old 400-byte size guess must fail on this fixture.
-    for (unsigned n = 0; n < 120000; ++n) {
+    for (unsigned n = 0; n < frame_count; ++n) {
         int16_t pcm[960];
-        aaceld_test_make_pcm(n, &random, pcm);
+        if (fixture == 0) aaceld_test_make_pcm(n, &random, pcm);
+        else make_transient_pcm(n, &transient, pcm);
         void *input = pcm, *output = encoded;
         int in_id = IN_AUDIO_DATA, out_id = OUT_BITSTREAM_DATA, in_size = sizeof(pcm), out_size = sizeof(encoded), in_element = 2, out_element = 1;
         AACENC_BufDesc in = {1, &input, &in_id, &in_size, &in_element}, out = {1, &output, &out_id, &out_size, &out_element};
@@ -139,6 +183,8 @@ int aaceld_packetizer_self_test(void) {
         old_bytes += bytes + 4; old_frames++;
         if (old_frames >= 3 || old_bytes >= 986 - 400) {
             if (old_bytes > 986) old_oversized++;
+            if (old_bytes > 1011) old_over_peer++;
+            if (old_bytes > old_max) old_max = old_bytes;
             old_bytes = old_frames = 0;
         }
         int appended = aaceld_append_access_unit(packet, sizeof(packet), &used, &frames, &sequence, encoded, bytes, 986);
@@ -155,10 +201,15 @@ int aaceld_packetizer_self_test(void) {
     }
     if (used) CHECK(receive_packet(&receiver, packet, used, frames) == 0);
     CHECK(old_oversized > 0 && carried > 0);
+    if (fixture == 1) CHECK(old_over_peer > 0);
     CHECK(receiver.frames == encoded_frames && receiver.byte_hash == source_hash);
     CHECK(receiver.timestamp == encoded_frames * 480);
-    printf("AAC-ELD MTU regression: %u access units decoded, %u deferred, %u old oversized packets; bounds/order/sequence/RTP: PASS\n",
-        encoded_frames, carried, old_oversized);
+    printf("AAC-ELD %s regression: %u access units decoded, %u deferred, old_over986=%u old_over1011=%u old_max=%u; bounds/order/sequence/RTP: PASS\n",
+        fixture == 0 ? "periodic" : "transient", encoded_frames, carried, old_oversized, old_over_peer, old_max);
+    aacDecoder_Close(receiver.decoder);
+    memset(&receiver, 0, sizeof(receiver));
+    aacEncClose(&encoder);
+    }
 done:
     if (receiver.decoder) aacDecoder_Close(receiver.decoder);
     if (encoder) aacEncClose(&encoder);

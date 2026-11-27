@@ -41,11 +41,14 @@ remained zero. An offline reproduction using the configured FDK-AAC encoder
 found that the old estimated-size packet assembly can exceed its 986-byte
 payload budget. A packet exceeding the negotiated Bluetooth limit would be
 rejected repeatedly before entering suspend/restart recovery. However, the live
-updated connection negotiated a 1011-byte limit, larger than the fixture's
-997-byte maximum. The fixture therefore proves a packing defect, but does not
-establish the cause of the historical failed sends. New failure diagnostics
-record the status, packet length and negotiated limit needed to distinguish
-oversized packets from transport congestion.
+updated connection negotiated a 1011-byte limit, larger than the first fixture's
+997-byte maximum. A broader deterministic fixture then produced packets as
+large as 1143 bytes, reproducing a rejection against that actual limit too.
+The correction carries whole access units into the next packet without changing
+the codec quality. This strongly supports the suspected failure mechanism, but
+does not recover the missing historical status codes. New failure diagnostics
+record status, packet length and negotiated limit to distinguish oversized
+packets from transport congestion.
 
 The same log contains **140–240 ms of actual queued host PCM**, averaging about
 171 ms. Its queue stays elevated after recovery rather than returning to the
@@ -53,8 +56,12 @@ The same log contains **140–240 ms of actual queued host PCM**, averaging abou
 before the first media packet is sent. Preventing stale pre-start/recovery PCM
 from becoming a permanent backlog is therefore a separate, conservative
 latency correction; it does not require reducing the existing queue capacity or
-prefill. See [validation](VALIDATION.md) for the tests and deployment status of
-these corrections.
+prefill. The installed correction uses a 60 ms prefill: an extra 20 ms of margin
+after a longer live test exposed one brief underrun with the original 40 ms
+prefill. The USB input and host pacing clocks differ slightly, so larger prefill
+alone is not a permanent clock-drift solution. Sustained low-latency operation
+needs further clock-matching work and longer validation. See
+[validation](VALIDATION.md) for the tests and deployment status.
 
 Those queue durations are only one part of the path. Neither a perceived
 play/pause delay nor the host queue counter establishes acoustic end-to-end

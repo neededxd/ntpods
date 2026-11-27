@@ -611,8 +611,8 @@ static bool audio_playback_prepare_start(bool already_streaming){
     uint32_t bridge_buffered = audio_bridge_discard_playback();
     playback_stats.start_discarded += buffered;
     playback_stats.bridge_start_discarded += bridge_buffered;
-    printf("[PLAY] start boundary: queued_discard=%u bridge_discard=%u prefill=40ms\n", buffered, bridge_buffered);
-    external_control_diagnostic("PLAY start boundary: queued_discard=%u bridge_discard=%u prefill=40ms", buffered, bridge_buffered);
+    printf("[PLAY] start boundary: queued_discard=%u bridge_discard=%u prefill=%ums\n", buffered, bridge_buffered, AUDIO_PLAYBACK_PREFILL_MS);
+    external_control_diagnostic("PLAY start boundary: queued_discard=%u bridge_discard=%u prefill=%ums", buffered, bridge_buffered, AUDIO_PLAYBACK_PREFILL_MS);
     audio_slot_queue_configure(slot_frame_int16 / 2);
     playback_priming = true;
     aaceld_pending_reset();
@@ -664,7 +664,7 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
 // BT-side helpers: pop a ready slot or get a silence slot
 static bool audio_slot_pop(uint8_t *slot_idx) {
     unsigned frame_samples = slot_frame_int16 / 2;
-    unsigned target_slots = ((unsigned)a2dp_sample_rate() * 40 / 1000 + frame_samples - 1) / frame_samples;
+    unsigned target_slots = ((unsigned)a2dp_sample_rate() * AUDIO_PLAYBACK_PREFILL_MS / 1000 + frame_samples - 1) / frame_samples;
     if (target_slots >= active_slot_count) target_slots = active_slot_count - 1;
     if (!is_usb_streaming || queue_get_level(&ready_queue) >= target_slots) playback_priming = false;
     if (!playback_priming && queue_try_remove(&ready_queue, slot_idx)) {
@@ -698,6 +698,7 @@ static void audio_slot_release(uint8_t slot_idx) {
 int audio_slot_buffer_self_test(void){
     int16_t pcm[960];
     uint8_t slot;
+    const unsigned prefill_frames = AUDIO_PLAYBACK_PREFILL_MS / 10;
     bool was_streaming = is_streaming, was_usb_streaming = is_usb_streaming;
     bool was_priming = playback_priming;
     audio_slot_queue_init();
@@ -715,23 +716,24 @@ int audio_slot_buffer_self_test(void){
     btstack_assert(audio_playback_prepare_start(false) && playback_priming);
     is_streaming = true;
     memset(&playback_stats, 0, sizeof(playback_stats));
-    // Three available frames must remain queued while 40ms prefill builds.
-    for (unsigned frame=1; frame<=3; frame++){
+    // Five frames remain queued while the six-frame (60 ms) prefill builds.
+    btstack_assert(prefill_frames==6);
+    for (unsigned frame=1; frame<prefill_frames; frame++){
         for (unsigned i=0;i<960;i++) pcm[i]=(int16_t)frame;
         audio_slot_push_samples(pcm,480);
         btstack_assert(audio_slot_pop(&slot));
         btstack_assert(slot_pool[slot].data[0]==0 && queue_get_level(&ready_queue)==frame);
         audio_slot_release(slot);
     }
-    for (unsigned i=0;i<960;i++) pcm[i]=4;
+    for (unsigned i=0;i<960;i++) pcm[i]=(int16_t)prefill_frames;
     audio_slot_push_samples(pcm,480);
     // Burst arrival followed by paced removal preserves every stereo sample.
-    for (unsigned frame=1;frame<=4;frame++){
+    for (unsigned frame=1;frame<=prefill_frames;frame++){
         btstack_assert(audio_slot_pop(&slot));
         for (unsigned i=0;i<960;i++) btstack_assert(slot_pool[slot].data[i]==frame);
         audio_slot_release(slot);
     }
-    btstack_assert(playback_stats.received==1920 && playback_stats.consumed==1920);
+    btstack_assert(playback_stats.received==prefill_frames*480 && playback_stats.consumed==prefill_frames*480);
     btstack_assert(playback_stats.dropped==0 && playback_stats.underrun==0);
     // A real underrun is counted once, then returns to the prefill state.
     btstack_assert(audio_slot_pop(&slot)); audio_slot_release(slot);
@@ -760,13 +762,13 @@ int audio_slot_buffer_self_test(void){
     btstack_assert(audio_playback_prepare_start(false));
     btstack_assert(!filling_slot_valid && filling_offset==0);
     btstack_assert(playback_stats.start_discarded==AUDIO_SLOT_COUNT_ELD*480+240);
-    // The fresh stream still waits for 40 ms and preserves the first new data.
+    // The fresh stream keeps the same prefill and preserves the first new data.
     is_streaming=true;
-    for(unsigned frame=1;frame<=4;frame++){
+    for(unsigned frame=1;frame<=prefill_frames;frame++){
         for(unsigned i=0;i<960;i++)pcm[i]=(int16_t)(frame+10);
         audio_slot_push_samples(pcm,480);
         btstack_assert(audio_slot_pop(&slot));
-        btstack_assert(slot_pool[slot].data[0]==(frame<4?0:11));
+        btstack_assert(slot_pool[slot].data[0]==(frame<prefill_frames?0:11));
         audio_slot_release(slot);
     }
     is_usb_streaming=was_usb_streaming;
@@ -1413,8 +1415,8 @@ static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
     }
     if (!audio_playback_prepare_start(context->streaming != 0)) return;
     context->max_media_payload_size = negotiated < codec_limit ? negotiated : codec_limit;
-    external_control_diagnostic("PLAY started: codec=%d payload_limit=%d negotiated_limit=%d prefill_ms=40",
-        cur_codec, context->max_media_payload_size, negotiated);
+    external_control_diagnostic("PLAY started: codec=%d payload_limit=%d negotiated_limit=%d prefill_ms=%u",
+        cur_codec, context->max_media_payload_size, negotiated, AUDIO_PLAYBACK_PREFILL_MS);
     context->samples_ready = 0;
     context->time_audio_data_sent = 0;
     context->acc_num_missed_samples = 0;

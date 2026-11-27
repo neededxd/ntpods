@@ -11,7 +11,8 @@
 // Slot queue constants
 #define AUDIO_SLOT_COUNT_SBC   32   // Windows scheduling/USB burst headroom
 #define AUDIO_SLOT_COUNT_AAC   8    // AAC-LC: 1024 samples/slot, 8*21.3ms = 171ms buffer
-#define AUDIO_SLOT_COUNT_ELD   24   // 240ms capacity; 40ms prefill, not 240ms latency
+#define AUDIO_SLOT_COUNT_ELD   24   // 240ms capacity, not fixed playback latency
+#define AUDIO_PLAYBACK_PREFILL_MS 60u // Scheduling margin without filling the whole queue
 #define AUDIO_SLOT_COUNT_LDAC  24
 #define AUDIO_SLOT_COUNT_MAX   32
 #define AUDIO_SLOT_MAX_SAMPLES 1024

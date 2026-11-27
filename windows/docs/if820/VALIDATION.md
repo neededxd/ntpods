@@ -392,8 +392,18 @@ recovery. The historical logs omitted failed-send status and packet size, so
 the exact cause of those failures remains unconfirmed. In particular, the live
 updated connection reports a **1011-byte negotiated payload limit**: the
 fixture's largest packet would fit that Bluetooth limit despite violating the
-host's intended 986-byte budget. Do not present this fixture as a reproduction
-of the historical Bluetooth rejection.
+host's intended 986-byte budget. Do not present this first fixture as a
+reproduction of the historical Bluetooth rejection.
+
+A broader deterministic tone/noise/chirp/pulse/transient fixture produced
+**152 packets over 1011 bytes in 1,000,000 frames**, with a maximum of
+**1143 bytes**. Its first offending packet combined 560- and 474-byte access
+units plus eight header bytes: **1042 bytes**. BTstack's media-send bounds check
+would reject that packet with status `0x07` at the observed negotiated limit.
+This reproduces the suspected transport-rejection mechanism as well as the
+local packet-budget defect, while the historical failures' exact status remains
+unavailable. Synthetic reproduction evidence is
+`logs/eld-packing-repro/search-output.txt`.
 
 The correction encodes to a separate bounded buffer, checks each actual access
 unit against the media payload limit and carries an unfitting unit into the
@@ -405,10 +415,10 @@ an empty packet.
 The log also showed 140–240 ms of queued PCM, averaging 171 ms. Startup and
 recovery could fill the queue before streaming and retain that delay. PCM now
 waits for an active stream before entering the host queue; a confirmed fresh
-START discards stale queued PCM and restores the existing 40 ms prefill.
-Repeated START notifications preserve active audio. The 24-slot capacity,
-bitrate and normal prefill remain unchanged; no continuous resampling or
-aggressive buffer reduction is introduced. Intentional boundary discards are
+START discards stale queued PCM and reprimes playback. Repeated START
+notifications preserve active audio. The 24-slot capacity and bitrate remain
+unchanged; the final startup margin is 60 ms as explained below. No continuous
+resampling or aggressive capacity reduction is introduced. Boundary discards are
 reported separately from overflow loss, and `queued_ms` exposes actual host
 buffer occupancy.
 
@@ -419,6 +429,9 @@ carried without truncation. Exact-fit and smaller-payload boundary checks also
 passed. The production fill function also passed an independent-encoder
 comparison through 6,000 input frames, including actual deferred-frame handling,
 exactly-once PCM/pacing accounting and a smaller 384-byte payload case.
+A second checked-in 10,000-frame transient fixture produced two old packets
+above the measured 1011-byte peer limit (maximum 1045 bytes); the corrected path
+decoded all frames with intact byte order, sequence and timestamp accounting.
 
 The complete host build/self-tests and stream-recovery tests passed. START
 boundary tests cover paused input, full/partial queued audio, duplicate START,
@@ -434,8 +447,21 @@ the existing bond reconnected automatically after one initially rejected
 connection attempt. Initial live host queue measurements were approximately
 **30–45 ms**, versus 140–240 ms in the supplied log. The user confirmed
 **"Clear audio, and noticeably more responsive."** No firmware was flashed.
-Live packet-error monitoring continues to distinguish a fixed packing defect
-from the unconfirmed cause of the earlier interruptions.
+Over the first **9m13.7s**, send errors, overflow drops and USB counters remained
+zero, with no stream-recovery restart. One separate **480-frame (10 ms) host
+underrun** occurred after about 5m55s, followed by reprime. Before it, the USB
+input clock was approximately 27–40 ppm slower than host consumption (the
+estimate varies with the observation window); the queue gradually lost roughly
+10–14 ms of margin amid about 15 ms of observed scheduling variation.
+
+The final installed refinement therefore increases startup prefill from **40 to
+60 ms**, retaining the full 240 ms capacity and the stale-buffer correction.
+All host tests, including six-frame prefill and both codec fixtures, passed;
+all 577 files were verified during installation. This adds scheduling margin
+without claiming to eliminate independent-clock drift. Continuous clock
+matching/resampling remains unimplemented and longer runs may still need
+occasional reprime. The original one-second restart mechanism and this short
+buffer-underrun case must be distinguished when evaluating further reports.
 
 ## Pending or unverified
 
