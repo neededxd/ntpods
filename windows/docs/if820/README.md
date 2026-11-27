@@ -71,6 +71,27 @@ For predictable handoff, use **Quit** from the main app's tray before returning 
 
 The main app retains its existing settings and heart-rate history location under `%LOCALAPPDATA%\NTPods`. Unlike the standalone panel's live-only heart-rate display, the main app's existing heart-rate history functionality can persist samples when monitoring is enabled.
 
+### VRChat heart-rate chatbox
+
+Enable **OSC** in VRChat's Action Menu, enable heart-rate monitoring in NTPods,
+then turn on **Share heart rate in VRChat** beneath the monitoring toggle.
+The app sends messages such as `112 bpm` every two seconds to VRChat running on
+the same PC, using its default OSC input port, UDP `127.0.0.1:9000`.
+These messages appear to others according to their chatbox visibility settings.
+
+Sharing works with NTPods minimized. It starts off whenever the daemon restarts
+and is separate from monitoring: disabling sharing does not stop the sensor.
+Sending pauses when monitoring is off, the AirPods disconnect, or no fresh
+reading arrives for five seconds. The last chat message expires according to
+VRChat's display-duration setting; NTPods does not clear another tool's message.
+Other OSC chatbox tools can overwrite each other's text. Custom VRChat input
+ports are not configurable in this version.
+
+The sender runs entirely in the Windows daemon and needs no dongle firmware
+change. Its status describes local UDP sending, not an acknowledgement from
+VRChat. See the [official OSC setup](https://docs.vrchat.com/docs/osc-overview)
+and [chatbox reference](https://wiki.vrchat.com/wiki/Chatbox).
+
 ## Build and stage
 
 Prerequisites: Windows x64, Visual Studio C++ build tools and desktop MSBuild, .NET 10 SDK, CMake, and the included `windows/if820` and `windows/pico2w` source folders. Dependency downloads require network access. Rust, Cargo and NuGet caches stay under this project's `tools` folder; setup does not change the global PATH.

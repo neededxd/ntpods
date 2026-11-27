@@ -237,4 +237,11 @@
   <!-- ===== Restore audio ===== -->
   <data name="HeaderRebuildAudioBtn.Text" xml:space="preserve"><value>Restaurar áudio</value></data>
   <data name="HeaderRebuildAudioBtn.Tip" xml:space="preserve"><value>Desliga e volta a ligar os serviços de áudio das AirPods — a versão em um clique de Desligar e voltar a ligar. Use quando o som pára mas está tudo aparentemente ligado.</value></data>
+  <data name="HeartRateOscSwitch_Header" xml:space="preserve"><value>Partilhar frequência cardíaca no VRChat</value></data>
+  <data name="HeartRateOsc_Hint" xml:space="preserve"><value>Mostra as suas pulsações a outras pessoas no chat do VRChat. Ative OSC no VRChat.</value></data>
+  <data name="HeartRateOsc_Disabled" xml:space="preserve"><value>A partilha no VRChat está desativada.</value></data>
+  <data name="HeartRateOsc_WaitingForMonitoring" xml:space="preserve"><value>Ative a monitorização cardíaca para partilhar as suas pulsações.</value></data>
+  <data name="HeartRateOsc_WaitingForReading" xml:space="preserve"><value>A aguardar uma leitura recente da frequência cardíaca.</value></data>
+  <data name="HeartRateOsc_Sending" xml:space="preserve"><value>A enviar pulsações em direto para o VRChat via OSC.</value></data>
+  <data name="HeartRateOsc_Error" xml:space="preserve"><value>Não foi possível enviar via OSC. A tentar novamente…</value></data>
 </root>

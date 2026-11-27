@@ -12,6 +12,9 @@ Boot enabled and Windows' built-in USB audio/serial drivers.
   raw AACP/ATT bridge, and cooperative ownership with the standalone companion.
 - Handles battery/device metadata, microphone control, fresh/stale heart-rate
   display, history flush on shutdown and a single main-app instance.
+- Adds a separate, default-off VRChat OSC heart-rate chatbox toggle, with paced
+  live-only messages, stale-reading expiry and four UI localizations. Publishing
+  runs in the daemon and does not require dongle firmware changes.
 - Preserves monitoring intent across reconnects, recovers boundedly from a
   stopped sensor feed and prevents media sends after a rejected audio START.
 - Adds opt-in AirPods/Windows volume synchronization with firmware 0.2.0:

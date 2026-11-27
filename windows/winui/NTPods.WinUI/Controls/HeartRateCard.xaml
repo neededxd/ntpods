@@ -21,6 +21,17 @@
             <TextBlock x:Name="HeartRateStatus" TextWrapping="Wrap"
                        Style="{ThemeResource CaptionTextBlockStyle}"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <ToggleSwitch x:Name="HeartRateOscSwitch"
+                          Header="{Binding [HeartRateOscSwitch_Header], Source={StaticResource Loc}}"
+                          OnContent="{Binding [Toggle_On], Source={StaticResource Loc}}"
+                          OffContent="{Binding [Toggle_Off], Source={StaticResource Loc}}"
+                          Toggled="HeartRateOsc_Toggled" />
+            <TextBlock Text="{Binding [HeartRateOsc_Hint], Source={StaticResource Loc}}"
+                       TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <TextBlock x:Name="HeartRateOscStatus" TextWrapping="Wrap"
+                       Style="{ThemeResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <!-- Current BPM on the left, min/avg/max of the window on the right. -->
             <Grid ColumnSpacing="16">
                 <Grid.ColumnDefinitions>

@@ -1,5 +1,9 @@
 # Heart rate on Windows
 
+The main app also supports an optional **Share heart rate in VRChat** toggle
+below monitoring. It publishes fresh BPM through the local OSC chatbox input;
+see [setup and behavior](if820/README.md#vrchat-heart-rate-chatbox).
+
 **Short version: heart rate works on Windows.** AirPods Pro 3 stream heart rate at
 1 Hz into the app. The fix was not in the AAP protocol at all. It was the **L2CAP
 MTU of the AAP channel**, which is set by the driver. This page records the cause,

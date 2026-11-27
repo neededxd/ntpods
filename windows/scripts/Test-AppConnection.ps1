@@ -38,6 +38,7 @@ try {
                 allow_off=$message.allow_off;volume=$message.volume;muted=$message.muted
                 hardware_volume=$message.hardware_volume;hardware_volume_sync=$message.hardware_volume_sync
                 heart_rate_enabled=$message.heart_rate_enabled;heart_rate_state=$message.heart_rate_state
+                heart_rate_osc_enabled=$message.heart_rate_osc_enabled;heart_rate_osc_state=$message.heart_rate_osc_state
                 heart_rate_fresh=($null -ne $message.heart_rate -and $message.heart_rate -ge 30 -and $message.heart_rate -le 220 -and $message.heart_rate_age_ms -ge 0 -and $message.heart_rate_age_ms -le 5000)
                 multipoint_count=@($message.multipoint).Count
             }

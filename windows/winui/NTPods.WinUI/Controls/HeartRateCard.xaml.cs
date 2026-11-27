@@ -50,11 +50,11 @@ public sealed partial class HeartRateCard : UserControl
         Unloaded += (_, _) => _sampler.Stop();
         Loaded += (_, _) =>
         {
-            if (HeartRateSwitch.IsOn) _sampler.Start();
+            if (HeartRateSwitch.IsOn || HeartRateOscSwitch.IsOn) _sampler.Start();
             PopulatePicker();
             DrawGraph();
         };
-        Loc.Instance.PropertyChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { PopulatePicker(); DrawGraph(); });
+        Loc.Instance.PropertyChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { RefreshReading(); PopulatePicker(); DrawGraph(); });
     }
 
     /// Render the BPM value from a daemon Snapshot (no reading → em dash).
@@ -66,12 +66,14 @@ public sealed partial class HeartRateCard : UserControl
             _snapshot = s;
             _receivedAt = Stopwatch.GetTimestamp();
             HeartRateSwitch.IsOn = HeartRateReading.MonitoringEnabled(s, HeartRateSwitch.IsOn);
+            HeartRateOscSwitch.IsOn = s.HeartRateOscEnabled;
             RefreshReading();
-            if (HeartRateSwitch.IsOn || _latestBpm.HasValue)
+            if (HeartRateSwitch.IsOn || HeartRateOscSwitch.IsOn || _latestBpm.HasValue)
                 _sampler.Start();
             else
-            {
                 _sampler.Stop();
+            if (!HeartRateSwitch.IsOn && !_latestBpm.HasValue)
+            {
                 _live.Clear();
                 if (_session is null) DrawGraph();
             }
@@ -92,7 +94,7 @@ public sealed partial class HeartRateCard : UserControl
             _sampler.Start();
             return;
         }
-        _sampler.Stop();
+        if (!HeartRateOscSwitch.IsOn) _sampler.Stop();
         _latestBpm = null;
         _live.Clear();
         HeartRateBpm.Text = "—";
@@ -100,11 +102,25 @@ public sealed partial class HeartRateCard : UserControl
         DrawGraph();
     }
 
+    private void HeartRateOsc_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_applying) return;
+        Client?.SetHeartRateOsc(HeartRateOscSwitch.IsOn);
+        // Monitoring and sharing have separate intent. Never start the sensor as
+        // a side effect of sharing, or stop monitoring when sharing is disabled.
+        if (HeartRateOscSwitch.IsOn) _sampler.Start();
+        else if (!HeartRateSwitch.IsOn) _sampler.Stop();
+        HeartRateOscStatus.Text = Loc.Instance.Get(!HeartRateOscSwitch.IsOn
+            ? "HeartRateOsc_Disabled"
+            : HeartRateSwitch.IsOn ? "HeartRateOsc_WaitingForReading" : "HeartRateOsc_WaitingForMonitoring");
+    }
+
     private void RefreshReading()
     {
         if (_snapshot is not { } s) return;
         long elapsed = (long)Stopwatch.GetElapsedTime(_receivedAt).TotalMilliseconds;
         _latestBpm = HeartRateReading.FreshBpm(s, elapsed);
+        HeartRateOscStatus.Text = Loc.Instance.Get(HeartRateOscSharing.StatusKey(s, elapsed));
         HeartRateBpm.Text = _latestBpm?.ToString() ?? "—";
         HeartRateStatus.Text = !s.Connected ? "Connect your AirPods to monitor heart rate."
             : s.HeartRateEnabled == false ? "Heart-rate monitoring is off."
@@ -125,7 +141,7 @@ public sealed partial class HeartRateCard : UserControl
         RefreshReading();
         // Polling also refreshes sample age for daemons which otherwise push only
         // changed values. The monotonic local timeout still works if no reply arrives.
-        if (HeartRateSwitch.IsOn) Client?.RequestState();
+        if (HeartRateSwitch.IsOn || HeartRateOscSwitch.IsOn) Client?.RequestState();
         if (_latestBpm is not ushort bpm) return;
         _live.Add((DateTime.Now, bpm));
         if (_live.Count > MaxGraphSamples) _live.RemoveAt(0);

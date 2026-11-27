@@ -21,6 +21,7 @@ mod gatt;
 mod hearing;
 mod hr;
 mod hr_lifecycle;
+mod hr_osc;
 mod hrdb;
 mod le;
 mod media;
@@ -168,6 +169,8 @@ struct Ctx {
     /// campaign unwinding, without overlapping commands on two sessions.
     hr_retry: Arc<Mutex<hr_lifecycle::RetryGate>>,
     hr_commands: Arc<Mutex<()>>,
+    /// Locked after `state` only. The OSC worker owns the nonblocking socket.
+    hr_osc: Arc<Mutex<hr_osc::Publisher>>,
     /// The user accepted the "connect?" prompt — the session may start.
     connect_requested: Arc<AtomicBool>,
     /// Set by the "Repair connection" command: asks `run_receiver` to drop + reopen
@@ -1162,6 +1165,16 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
             ctx.sync_volume();
         }
         Command::SetHeartRate { on } => set_heart_rate(ctx, on),
+        Command::SetHeartRateOsc { on } => {
+            {
+                let mut s = ctx.state.lock().unwrap();
+                s.heart_rate_osc_enabled = on;
+                s.heart_rate_osc_state = if !on { "disabled" }
+                    else if !s.heart_rate_enabled { "waiting_for_monitoring" }
+                    else { "waiting_for_reading" }.into();
+            }
+            ctx.push_state();
+        }
         Command::SetHearingAid {
             on,
             left_eq,
@@ -1721,6 +1734,7 @@ fn run_receiver(ctx: Ctx) {
                                 changed = s.heart_rate != Some(bpm) || s.heart_rate_state != "streaming";
                                 s.heart_rate = Some(bpm);
                                 s.heart_rate_state="streaming".into();s.heart_rate_age_ms=0;
+                                ctx.hr_osc.lock().unwrap().record_sample(bpm, Instant::now());
                               }
                             }
                         }
@@ -2352,6 +2366,7 @@ fn main() {
             auto_mode: true,
             mic_available: pipe.is_open(),
             heart_rate_age_ms: -1, heart_rate_state: "disabled".into(),
+            heart_rate_osc_state: "disabled".into(),
             ..Default::default()
         })),
         clients: Arc::new(Mutex::new(Vec::new())),
@@ -2367,6 +2382,7 @@ fn main() {
         hr_stream_live: Arc::new(AtomicBool::new(false)),
         hr_retry: Arc::new(Mutex::new(hr_lifecycle::RetryGate::default())),
         hr_commands: Arc::new(Mutex::new(())),
+        hr_osc: Arc::new(Mutex::new(hr_osc::Publisher::default())),
         connect_requested: Arc::new(AtomicBool::new(false)),
         wants_reconnect: Arc::new(AtomicBool::new(false)),
         pipe,
@@ -2388,6 +2404,23 @@ fn main() {
     }
 
     // IPC: two one-directional pipe servers (events out, commands in).
+    {
+        let c = ctx.clone();
+        thread::spawn(move || {
+            let mut transport = hr_osc::Transport::new(hr_osc::VRCHAT);
+            loop {
+                let changed = {
+                    let mut s = c.state.lock().unwrap();
+                    let status = c.hr_osc.lock().unwrap().poll(&s, Instant::now(), |p| transport.send(p));
+                    let changed = s.heart_rate_osc_state != status;
+                    s.heart_rate_osc_state = status.into();
+                    changed
+                };
+                if changed { c.push_state(); }
+                thread::sleep(Duration::from_millis(200));
+            }
+        });
+    }
     {
         let c = ctx.clone();
         thread::spawn(move || unsafe { events_server(c) });

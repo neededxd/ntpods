@@ -160,6 +160,24 @@ This path carries the existing hearing-assistance implementation. Its physical A
 
 The existing snapshot gains `connection_transport`, `transport_status`, `heart_rate_enabled`, `heart_rate_state` and `heart_rate_age_ms`. The UI uses current state and age to clear stale BPM. The main daemon retains the upstream heart-rate database functionality; explicit debug captures of control/status events can also contain device metadata or heart-rate samples. No such values are included in this protocol document's examples.
 
+`set_heart_rate_osc` with boolean `on` controls a separate, session-only sharing
+intent. Snapshots add `heart_rate_osc_enabled` (default false) and
+`heart_rate_osc_state`: `disabled`, `waiting_for_monitoring`,
+`waiting_for_reading`, `sending`, or `error`. Enabling sharing does not enable
+monitoring or replay history. The Windows daemon publishes only validated live
+readings, checking connection, stream state, snapshot age and a monotonic
+decoder-receipt timestamp. Neither UI polling nor a stalled receiver can keep
+an old reading alive. A dedicated worker sends no more than once every two
+seconds, including retries and rapid toggles, with no backlog/catch-up bursts.
+
+VRChat receives UDP at `127.0.0.1:9000`: OSC address `/chatbox/input`, type tags
+`,sTF`, and string `112 bpm` (synthetic example). `T` means immediate display;
+`F` disables notification sound. Each OSC string is NUL terminated and padded
+to four bytes; boolean tags carry no payload. Socket creation is lazy and
+sending is nonblocking. The snapshot lock serializes each send with sharing-off
+acknowledgement. No heartbeat values are written to logs by this publisher.
+`sending` confirms local submission only: UDP provides no VRChat delivery ACK.
+
 `hardware_volume` is an optional confirmed AVRCP level 0..127, independent of
 the existing `volume` percentage. `hardware_volume_sync` carries the host phase
 or an empty string when unavailable. The IF820-only read-only viewer beneath

@@ -56,6 +56,8 @@ public sealed class Snapshot
     [JsonPropertyName("heart_rate_enabled")] public bool? HeartRateEnabled { get; set; }
     [JsonPropertyName("heart_rate_state")] public string HeartRateState { get; set; } = "";
     [JsonPropertyName("heart_rate_age_ms")] public long HeartRateAgeMs { get; set; } = -1;
+    [JsonPropertyName("heart_rate_osc_enabled")] public bool HeartRateOscEnabled { get; set; }
+    [JsonPropertyName("heart_rate_osc_state")] public string HeartRateOscState { get; set; } = "disabled";
 
     // Device metadata from the 0x1D packet (empty until it arrives). Serial is
     // sensitive — the Settings page keeps these hidden behind a reveal toggle.
@@ -173,6 +175,12 @@ public sealed class ToggleMuteCmd
 public sealed class SetHeartRateCmd
 {
     [JsonPropertyName("cmd")] public string Cmd => "set_heart_rate";
+    [JsonPropertyName("on")] public bool On { get; init; }
+}
+
+public sealed class SetHeartRateOscCmd
+{
+    [JsonPropertyName("cmd")] public string Cmd => "set_heart_rate_osc";
     [JsonPropertyName("on")] public bool On { get; init; }
 }
 

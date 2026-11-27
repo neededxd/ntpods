@@ -52,6 +52,11 @@ pub struct Snapshot {
     pub heart_rate_state: String,
     #[serde(default = "unknown_age")]
     pub heart_rate_age_ms: i64,
+    /// Session-only opt-in to publish fresh BPM to the local VRChat OSC chatbox.
+    #[serde(default)]
+    pub heart_rate_osc_enabled: bool,
+    #[serde(default)]
+    pub heart_rate_osc_state: String,
     pub connected: bool,
     /// The AAP session is nominally up (`connected`) but the channel has gone
     /// silent — the AirPods are attached to Windows yet not talking to us, so the
@@ -164,6 +169,9 @@ pub enum Command {
     /// default because it drains battery). On sends the RTBuddy enable sequence;
     /// off sends the stop frame and clears `heart_rate`.
     SetHeartRate { on: bool },
+    /// Share fresh readings with VRChat. Separate from sensor monitoring;
+    /// disabled whenever the daemon starts, and never persisted.
+    SetHeartRateOsc { on: bool },
     /// AirPods Pro 3 hearing assistance (accessibility amplification). On enables
     /// hearing-assist over AAP (0x2C/0x33), switches to Transparency, and writes the
     /// full settings to the ATT/GATT (PSM 0x001F, handle 0x2A); off disables it.

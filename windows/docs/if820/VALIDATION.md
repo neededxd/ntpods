@@ -162,6 +162,38 @@ previous validation wording that called it a saved preference was inaccurate.
 No startup disable command was found; the UI value alone does not establish
 the earbuds' actual setting. Allow Off was re-enabled after this installation.
 
+## VRChat heart-rate OSC chatbox: 27 November 2026
+
+The main app now has a separate **Share heart rate in VRChat** toggle under
+heart-rate monitoring. It starts off each daemon session. A dedicated Windows
+worker sends fresh readings as `112 bpm` (synthetic example) to the local
+VRChat OSC chatbox every two seconds, with notification sounds disabled.
+
+- The release daemon build and **33 tests** passed. New tests check exact OSC
+  bytes, a real UDP round trip on an isolated ephemeral loopback port, disabled
+  monitoring/sharing, disconnected/stale/warm-up/invalid readings, stalled
+  receiver freshness, latest-sample coalescing, unchanged-value refresh, no
+  catch-up bursts, send failures and pacing across toggle cycles.
+- WinUI contract tests and release build passed. Tests cover command JSON,
+  backward-compatible default-off snapshots, sending/error/waiting states and
+  expiry when UI events stall. The new UI text is localized in all four existing
+  languages. Independent review found no protocol or lock-order defects.
+- Installation hash-verified all **575 payload files**, retained a timestamped
+  backup and preserved the standalone binary. Installed daemon and WinUI hashes
+  matched the builds. No firmware, companion, driver or Secure Boot changes
+  were needed.
+- The installed app reconnected through IF820 with active volume synchronization,
+  current batteries and fresh heart-rate readings after restoring the previously
+  enabled monitoring intent. The prior Allow Off setting was restored too.
+  Visual inspection confirmed the new toggle beneath monitoring, off, with
+  readable explanation/status text and the existing live graph intact.
+
+No real heart-rate reading was sent to VRChat during validation. All network
+tests used synthetic data on an ephemeral local port, not VRChat's port 9000.
+Live in-game rendering remains for the user's opt-in check. UDP submission
+cannot prove reception or chatbox visibility. Local installation checks are
+in ignored `windows/logs/osc-installed-*.json`.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

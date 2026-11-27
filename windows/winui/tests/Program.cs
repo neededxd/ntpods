@@ -50,6 +50,38 @@ foreach (ushort bad in new ushort[] { 0, 29, 221, ushort.MaxValue })
 }
 var legacy = ((DaemonEvent.State)Wire.ParseEvent("""{"event":"state","connected":true,"heart_rate":82}""")!).Snapshot;
 Require(legacy.HeartRateEnabled is null && legacy.ConnectionTransport == "windows", "Legacy defaults changed.");
+Require(!legacy.HeartRateOscEnabled && legacy.HeartRateOscState == "disabled"
+    && HeartRateOscSharing.StatusKey(legacy, 0) == "HeartRateOsc_Disabled",
+    "Legacy snapshot enabled VRChat sharing.");
+var osc = ((DaemonEvent.State)Wire.ParseEvent("""{"event":"state","connected":true,"heart_rate":112,"heart_rate_enabled":true,"heart_rate_state":"streaming","heart_rate_age_ms":250,"heart_rate_osc_enabled":true,"heart_rate_osc_state":"sending"}""")!).Snapshot;
+Require(osc.HeartRateOscEnabled && osc.HeartRateOscState == "sending"
+    && HeartRateOscSharing.StatusKey(osc, 0) == "HeartRateOsc_Sending",
+    "OSC sharing state lost across IPC.");
+Require(HeartRateOscSharing.StatusKey(osc, 4751) == "HeartRateOsc_WaitingForReading",
+    "Quiet event pipe retained a live OSC sending indicator.");
+osc.LinkStale = true;
+Require(HeartRateOscSharing.StatusKey(osc, 0) == "HeartRateOsc_WaitingForReading",
+    "Stale connection retained a live OSC sending indicator.");
+osc.LinkStale = false;
+osc.Connected = false;
+Require(HeartRateOscSharing.StatusKey(osc, 0) == "HeartRateOsc_WaitingForReading",
+    "Disconnected AirPods retained a live OSC sending indicator.");
+osc.Connected = true;
+osc.HeartRateEnabled = false;
+Require(HeartRateOscSharing.StatusKey(osc, 0) == "HeartRateOsc_WaitingForMonitoring",
+    "Sharing toggle silently assumed heart-rate monitoring was enabled.");
+osc.HeartRateEnabled = true;
+osc.HeartRateOscState = "error";
+Require(HeartRateOscSharing.StatusKey(osc, 0) == "HeartRateOsc_Error", "OSC error status hidden.");
+foreach (string state in new[] { "waiting_for_reading", "unknown", "" })
+{
+    osc.HeartRateOscState = state;
+    Require(HeartRateOscSharing.StatusKey(osc, 0) == "HeartRateOsc_WaitingForReading",
+        "Unknown or waiting OSC status claimed live sending.");
+}
+osc.HeartRateOscEnabled = false;
+osc.HeartRateOscState = "sending";
+Require(HeartRateOscSharing.StatusKey(osc, 0) == "HeartRateOsc_Disabled", "Disabled sharing claimed live sending.");
 Require(legacy.HardwareVolume is null && legacy.HardwareVolumeSync == "" && !HardwareVolumeReading.Visible(legacy),
     "Older snapshots fabricated a hardware volume reading.");
 var hardware = ((DaemonEvent.State)Wire.ParseEvent("""{"event":"state","connected":true,"connection_transport":"if820","volume":25,"hardware_volume":70,"hardware_volume_sync":"active"}""")!).Snapshot;
@@ -81,6 +113,9 @@ Require(ConnectionPreferences.Normalize("auto") == "auto" && ConnectionPreferenc
     && ConnectionPreferences.Normalize(null) == "auto", "Invalid preference did not default safely.");
 Require(Wire.ToLine(new SetHeartRateCmd { On = true }).Trim() == "{\"cmd\":\"set_heart_rate\",\"on\":true}",
     "Existing daemon command contract changed.");
+Require(Wire.ToLine(new SetHeartRateOscCmd { On = true }) == "{\"cmd\":\"set_heart_rate_osc\",\"on\":true}\n"
+    && Wire.ToLine(new SetHeartRateOscCmd { On = false }) == "{\"cmd\":\"set_heart_rate_osc\",\"on\":false}\n",
+    "VRChat sharing command contract changed.");
 if (OperatingSystem.IsWindows())
 {
     string scope = Guid.NewGuid().ToString("N");
@@ -100,4 +135,4 @@ if (OperatingSystem.IsWindows())
     using var afterExit = new AppInstanceGuard(scope);
     Require(afterExit.TryOwn(), "Instance guard was not released on exit.");
 }
-Console.WriteLine("WinUI IPC, hardware volume viewer, preference, bounded heart-rate freshness and instance IPC: PASS");
+Console.WriteLine("WinUI IPC, hardware volume viewer, preference, bounded heart-rate freshness, VRChat sharing and instance IPC: PASS");
