@@ -167,6 +167,15 @@ the main volume slider shows percent and raw level, or `--` when unknown or
 disconnected. It does not issue volume commands and is hidden for the Windows
 Bluetooth transport. Missing fields from older daemons default to unknown.
 
+After a genuine remote volume change has been mirrored successfully, the daemon
+requests the native Windows volume OSD on a separate STA worker. Requests are
+coalesced and expire after 750 ms. The worker verifies that the mirrored device
+is still the default console render endpoint before calling ImmersiveShell's
+show-only audio-flyout service. This undocumented shell interface is best-effort:
+failures are rate-limited and never replaced with simulated volume/mute keys.
+No call runs under the CA lock or blocks the synchronization/lease worker.
+Confirmations, snapshots and CA's own volume writes do not request the OSD.
+
 Heart-rate intent survives a temporary disconnect. A generation-aware single worker serializes activation campaigns across toggles and reconnects, and IF820 activation waits for AACP readiness. Values become stale after five seconds without a valid reading. After twelve seconds of silence following a valid reading, the daemon requests one bounded activation campaign on the existing link, preserving audio. Failed startup alone does not arm endless campaigns; an exhausted campaign requires a new request or reconnect. ACKs never count as heart-rate readings.
 
 Audio sends require an accepted START and a current STREAMING endpoint. Local congestion recovery may request START after its own SUSPEND is accepted. A peer SUSPEND does not automatically restart playback, and rejected commands or a recovery timeout leave media paused. An accepted peer START or the app's Reconnect action can resume it. Automatic case-reopen resume on a retained AVDTP connection is not established; AVRCP PLAY alone currently only unmutes.

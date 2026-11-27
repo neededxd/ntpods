@@ -34,6 +34,12 @@ indicator shows the confirmed earbud level as a percentage and raw value
 (for example, `55% · 70/127`). It shows `--` when unavailable and appears only
 for the IF820 transport.
 
+Earbud volume gestures also request Windows' native volume flyout, including
+while NTPods is minimized or hidden in the tray. This is a display-only request
+after the Windows volume has synchronized; it does not inject volume keys or
+apply another adjustment. The dongle must be the default Windows output because
+the native flyout displays that output. Shell failures leave audio unaffected.
+
 The daemon checks that Windows delegates volume to the dongle's hardware
 control before enabling this mode. After the AirPods accept the requested
 level, the firmware bypasses its PCM volume gain so the same adjustment is
@@ -42,10 +48,10 @@ return the bridge to its original gain mode if its owner stops responding.
 Older firmware and the separate standalone panel keep their existing volume
 behavior. The firmware update is separate from installing the app.
 
-**Hardware validation of this new synchronization path is pending.** The
-earlier playback, microphone and Conversation Awareness results below do not
-cover volume gestures with the new firmware. See [PROTOCOL.md](PROTOCOL.md#synchronized-volume)
-for negotiation, failure behavior and current event-classification limits.
+Physical swipe synchronization, clear audio in both earbuds and Conversation
+Awareness restoration passed with firmware 0.2.0 on 27 November 2026. See
+[VALIDATION.md](VALIDATION.md) for the tested cases and remaining limits, and
+[PROTOCOL.md](PROTOCOL.md#synchronized-volume) for negotiation and failure behavior.
 
 ## Replace the installed app
 

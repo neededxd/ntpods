@@ -85,6 +85,21 @@ pub fn hardware_volume_endpoint() -> Option<(String, u8)> {
     Some((id, percent))
 }
 
+/// The native shell flyout shows the default console output. Do not display an
+/// unrelated speaker's volume when the user has routed IF820 audio separately.
+/// The caller must initialize COM on its own thread before querying this.
+pub fn is_default_render_endpoint(expected_id: &str) -> bool {
+    unsafe {
+        let Ok(enumerator) = CoCreateInstance::<_, IMMDeviceEnumerator>(
+            &MMDeviceEnumerator, None, CLSCTX_ALL) else { return false; };
+        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else { return false; };
+        let Ok(raw) = device.GetId() else { return false; };
+        let matches = raw.to_string().ok().as_deref() == Some(expected_id);
+        CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+        matches
+    }
+}
+
 pub fn is_muted() -> bool {
     endpoint()
         .and_then(|v| unsafe { v.GetMute() })

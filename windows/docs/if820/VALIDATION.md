@@ -113,7 +113,7 @@ the existing slider. It does not create a second control or gain stage.
   normal reduction and restoration. CA timing was not changed.
 - Visual inspection showed the hardware-volume bar beneath the main slider,
   matching percentages and the synchronized status. Allow Off was enabled through
-  the app's saved preference, and the Off button became available without changing
+  the app control, and the Off button became available without changing
   the selected listening mode. Previously enabled heart-rate monitoring was
   restored after installation and fresh readings resumed.
 
@@ -127,6 +127,40 @@ with the new firmware was verified by its legacy-default code/tests, not by a
 new physical standalone handoff. Accepted AVRCP replies with a different level
 currently fail safely; device-specific quantization/limits beyond the observed
 AirPods firmware remain to be tested.
+
+## Native Windows volume flyout: 27 November 2026
+
+Successfully mirrored earbud gestures now request the native Windows volume
+OSD, including while the app is minimized or hidden in the tray. A dedicated
+STA worker uses the shell's show-only COM service; it never sends volume keys
+or writes gain/mute. Only the default console output is eligible. Original
+gesture timestamps expire after 750 ms, requests coalesce, and shell errors
+have a five-second retry cooldown without blocking synchronization or audio.
+
+- A standalone show-only probe on Windows 11 25H2 build 26200.9974 returned
+  success with identical master-volume and mute readings before and after.
+- The release daemon build and **29 tests** passed, including burst coalescing
+  and stale-request expiry. Independent source review checked the COM ABI,
+  reference lifetime, queue behavior and the gesture-only call site.
+- The update was installed with all **575 payload files** hash-verified and a
+  timestamped backup. The installed daemon matched the build. No firmware,
+  host companion, custom driver or Secure Boot changes were needed.
+- Real earbud swipes reached Windows and logged successful shell display.
+  The user confirmed that the native flyout appeared near the bottom of the
+  desktop while NTPods was minimized and followed up/down swipes correctly.
+
+The shell interface is undocumented and may become unavailable on another
+Windows version; volume synchronization remains independent of its success.
+Default-output switches and Explorer failure recovery have source checks but
+were not physically induced during this live test. Local evidence is in
+ignored `windows/logs/flyout-*.json` and the installed daemon log.
+
+The later app restart also exposed an existing Allow Off initialization gap:
+the snapshot defaults to false until an explicit command or feature status is
+received, and the app does not persist a per-device feature preference. The
+previous validation wording that called it a saved preference was inaccurate.
+No startup disable command was found; the UI value alone does not establish
+the earbuds' actual setting. Allow Off was re-enabled after this installation.
 
 ## Pending or unverified
 

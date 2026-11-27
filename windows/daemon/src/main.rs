@@ -15,6 +15,7 @@ mod devnode;
 mod driver;
 mod if820;
 mod if820_volume;
+mod volume_flyout;
 mod eld;
 mod gatt;
 mod hearing;

@@ -145,14 +145,19 @@ pub fn run(ctx: Ctx) {
         }
         // Coalesce a burst of gestures and retry a failed Windows write without
         // replaying an older gain command or abandoning the CA restore early.
+        let mut flyout_endpoint = None;
         if let Some(event) = s.pending_mirror.clone().filter(|_| s.ownership_active) {
                 if let Some(actual) = duck.remote_set(&s.endpoint, to_percent(event.volume)) {
                     s.mirrored(&event, actual);
+                    flyout_endpoint = Some((s.endpoint.clone(), event.received));
                     crate::log(&format!("IF820 volume: earbud gesture -> Windows {actual}%"));
                 }
         }
         let desired = s.desired;
         drop(duck);
+        // Only a successfully mirrored remote gesture shows the shell OSD.
+        // The worker never writes gain and cannot delay CA or the owner lease.
+        if let Some((endpoint, received)) = flyout_endpoint { crate::volume_flyout::show_for(endpoint, received); }
         if status.value["volume_sync"] == "unsupported" {
             // A legacy bridge cannot safely remove the second gain stage.
             // Reconnect after its firmware is updated; do not hammer commands.
