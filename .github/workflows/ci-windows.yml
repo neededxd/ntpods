@@ -190,6 +190,23 @@ jobs:
         working-directory: windows/winui
         run: msbuild NTPods.WinUI/NTPods.WinUI.csproj -t:Restore -p:Configuration=Release -p:Platform=x64
 
+      # Firmware/programmer binaries are generated and embedded into the app;
+      # users do not need Python, Arm tools or a separate firmware download.
+      - name: Setup Python for embedded dongle setup
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build IF820 host and embedded setup bundle
+        shell: pwsh
+        run: |
+          python -m pip install ninja==1.11.1.4
+          if ($LASTEXITCODE) { throw 'Ninja setup failed' }
+          ./windows/pico2w/scripts/Setup-Build.ps1
+          ./windows/if820/scripts/Setup-HostDependencies.ps1
+          ./windows/scripts/Build-Host.ps1
+          ./windows/if820/scripts/Build-FirmwareBundle.ps1
+
       - name: Build WinUI app
         working-directory: windows/winui
         run: msbuild NTPods.WinUI/NTPods.WinUI.csproj -t:Build -p:Configuration=Release -p:Platform=x64 -p:RestorePackages=false

@@ -19,6 +19,17 @@ $here = $PSScriptRoot
 $win = Split-Path -Parent (Split-Path -Parent $here)
 $Dist = (Resolve-Path $Dist).Path.TrimEnd('\')
 if (-not (Test-Path (Join-Path $Dist 'msi-setup.ps1'))) { throw "$Dist has no msi-setup.ps1; rebuild it with make-dist.ps1." }
+# WiX harvests every file recursively, but cannot detect an omitted transport or notice.
+$required = @(
+    'NTPods-IF820.exe', 'licenses\NTPods-GPL-3.0.txt',
+    'licenses\IF820-THIRD-PARTY-NOTICES.md', 'licenses\BTstack-LICENSE.txt',
+    'licenses\FDK-AAC-NOTICE.txt', 'licenses\LDAC-wrapper-LICENSE.txt', 'licenses\LDAC-LICENSE.txt'
+)
+foreach ($relative in $required) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Dist $relative) -PathType Leaf)) {
+        throw "Incomplete IF820 payload: $relative; rebuild the install folder with make-dist.ps1."
+    }
+}
 $icon = Join-Path $win 'winui\NTPods.WinUI\Assets\app.ico'
 
 wix build (Join-Path $here 'NTPods.wxs') -arch x64 `

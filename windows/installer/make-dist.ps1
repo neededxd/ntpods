@@ -11,13 +11,14 @@
     The end user receives ONLY this folder, so it must be complete on its own. The
     script ends by checking every file install.ps1 needs, and fails otherwise.
 
-    Everything except the two built artifacts comes straight out of the repo:
+    Everything except the three built artifacts comes straight out of the repo:
     the installer, the recovery + mic-rename scripts, devcon, and the prebuilt
-    driver packages (catalogs included). The two that must be built first:
+    driver packages (catalogs included). The three that must be built first:
 
         windows\daemon                 cargo build --release --target x86_64-pc-windows-gnu
                                        (or the msvc target WITH -C target-feature=+crt-static)
         windows\winui\NTPods.WinUI  MSBuild -t:Publish -p:Configuration=Release -p:Platform=x64
+        windows\scripts\Build-Host.ps1  (after if820\scripts\Setup-HostDependencies.ps1)
 
     Note the WinUI app needs VISUAL STUDIO's MSBuild, not `dotnet publish`: the
     WindowsAppSDK PRI step fails on the plain .NET SDK with
@@ -26,7 +27,7 @@
     this script copies back in - without it the app starts with no strings and no
     icons.
 
-    Usage:  .\make-dist.ps1 [-Out <path>] [-DaemonExe <exe>] [-WinUIDir <dir>]
+    Usage:  .\make-dist.ps1 [-Out <path>] [-DaemonExe <exe>] [-WinUIDir <dir>] [-IF820HostExe <exe>]
 #>
 [CmdletBinding()]
 param(
@@ -37,7 +38,9 @@ param(
     [string]$DaemonExe,
     # The folder holding ntpods-winui.exe. Defaults to the local publish output;
     # CI passes its plain Build output instead.
-    [string]$WinUIDir
+    [string]$WinUIDir,
+    # User-mode IF820 transport, kept beside the daemon in both install layouts.
+    [string]$IF820HostExe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,11 +51,26 @@ $winuiOut  = Join-Path $win 'winui\NTPods.WinUI\bin\x64\Release\net10.0-windows1
 if (-not $Out)       { $Out       = Join-Path (Split-Path -Parent $repo) 'NTPods-dist' }
 if (-not $DaemonExe) { $DaemonExe = Join-Path $win 'daemon\target\x86_64-pc-windows-gnu\release\ntpodsd.exe' }
 if (-not $WinUIDir)  { $WinUIDir  = Join-Path $winuiOut 'publish' }
+if (-not $IF820HostExe) { $IF820HostExe = Join-Path $win 'dist\NTPods-IF820.exe' }
 $resolve = { param($p) $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p) }
 $Out = & $resolve $Out; $DaemonExe = & $resolve $DaemonExe; $WinUIDir = & $resolve $WinUIDir
+$IF820HostExe = & $resolve $IF820HostExe
 
-foreach ($p in @($DaemonExe, (Join-Path $WinUIDir 'ntpods-winui.exe'))) {
-    if (-not (Test-Path $p)) { throw "Not built yet: $p`nSee the header of this script for the build commands." }
+foreach ($p in @($DaemonExe, $IF820HostExe, (Join-Path $WinUIDir 'ntpods-winui.exe'))) {
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Not built yet: $p`nSee the header of this script for the build commands." }
+}
+# These are the same host notice sources used by scripts/Stage-App.ps1.
+# Firmware/programmer notices are also retained inside the embedded setup bundle.
+$hostLicenses = @{
+    'NTPods-GPL-3.0.txt' = Join-Path $repo 'LICENSE'
+    'IF820-THIRD-PARTY-NOTICES.md' = Join-Path $win 'if820\THIRD-PARTY-NOTICES.md'
+    'BTstack-LICENSE.txt' = Join-Path $win 'if820\deps\btstack\LICENSE'
+    'FDK-AAC-NOTICE.txt' = Join-Path $win 'pico2w\firmware\3rd-party\fdk-aac\NOTICE'
+    'LDAC-wrapper-LICENSE.txt' = Join-Path $win 'pico2w\firmware\3rd-party\ldacBT\LICENSE'
+    'LDAC-LICENSE.txt' = Join-Path $win 'pico2w\firmware\3rd-party\ldacBT\libldac\LICENSE'
+}
+foreach ($p in $hostLicenses.Values) {
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "IF820 redistribution notice missing: $p" }
 }
 
 Write-Host "==> Assembling $Out"
@@ -94,6 +112,14 @@ Get-ChildItem (Join-Path $Out 'driver'), (Join-Path $Out 'driver-mic'), (Join-Pa
 Copy-Item $DaemonExe $Out -Force
 Copy-Item (Join-Path $win 'daemon\vendor\ffmpeg\bin\*.dll') $Out -Force
 
+# ---- IF820 transport and notices -------------------------------------------
+Copy-Item -LiteralPath $IF820HostExe -Destination (Join-Path $Out 'NTPods-IF820.exe') -Force
+$licenseDir = Join-Path $Out 'licenses'
+New-Item -ItemType Directory -Force -Path $licenseDir | Out-Null
+foreach ($name in $hostLicenses.Keys) {
+    Copy-Item -LiteralPath $hostLicenses[$name] -Destination (Join-Path $licenseDir $name) -Force
+}
+
 # ---- WinUI app (unpackaged + self-contained: a whole folder) ----------------
 Copy-Item (Join-Path $WinUIDir '*') (Join-Path $Out 'winui') -Recurse -Force
 $pri = Join-Path $Out 'winui\ntpods-winui.pri'
@@ -109,9 +135,10 @@ $required = @(
     'driver\NTPodsAAP.inf', 'driver\NTPodsAAP.sys', 'driver\ntpodsaap.cat',
     'driver-mic\NTPodsMicPC.inf', 'driver-mic\NTPodsMicPC.sys', 'driver-mic\ntpodsmicpc.cat',
     'driver-mic-acx\AudioCodec.inf', 'driver-mic-acx\AudioCodec.sys', 'driver-mic-acx\audiocodec.cat',
-    'ntpodsd.exe', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll',
+    'ntpodsd.exe', 'NTPods-IF820.exe', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll',
     'winui\ntpods-winui.exe', 'winui\ntpods-winui.pri'
 )
+$required += @($hostLicenses.Keys | ForEach-Object { Join-Path 'licenses' $_ })
 $missing = @($required | Where-Object { -not (Test-Path (Join-Path $Out $_)) })
 if ($missing) { throw "Dist is incomplete, missing: $($missing -join ', ')" }
 
@@ -128,12 +155,14 @@ foreach ($pkg in @(@('driver\NTPodsAAP.inf', 'driver\ntpodsaap.cat'),
     }
 }
 
-# A clean Windows has no VC++ redistributable: the daemon must not import it.
-$bytes = [IO.File]::ReadAllBytes((Join-Path $Out 'ntpodsd.exe'))
-$text = [Text.Encoding]::ASCII.GetString($bytes)
-foreach ($dll in 'VCRUNTIME140.dll', 'MSVCP140.dll') {
-    if ($text.IndexOf($dll, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        throw "ntpodsd.exe imports $dll (not on a clean Windows). Build it with -C target-feature=+crt-static."
+# A clean Windows has no VC++ redistributable: both native hosts use static CRT.
+foreach ($binary in 'ntpodsd.exe', 'NTPods-IF820.exe') {
+    $bytes = [IO.File]::ReadAllBytes((Join-Path $Out $binary))
+    $text = [Text.Encoding]::ASCII.GetString($bytes)
+    foreach ($dll in 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', 'MSVCP140.dll') {
+        if ($text.IndexOf($dll, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "$binary imports $dll (not on a clean Windows). Rebuild with a static CRT."
+        }
     }
 }
 

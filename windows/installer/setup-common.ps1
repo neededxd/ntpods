@@ -91,9 +91,18 @@ function Invoke-Tool([string]$what, [int[]]$ok, [scriptblock]$cmd) {
 }
 
 function Stop-NTPods {
+    # Capture owned transports before their parent daemons exit; leave a separately
+    # running standalone companion alone.
+    $daemonIds = @(Get-Process -Name 'ntpodsd', 'librepodsd' -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty Id)
+    $if820Children = @(Get-CimInstance Win32_Process -Filter "Name = 'NTPods-IF820.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $daemonIds -contains $_.ParentProcessId } |
+        ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
     Get-Process -Name 'ntpods-winui', 'ntpodsd', 'librepods-winui', 'librepodsd', 'librepods-tray', 'librepods' -ErrorAction SilentlyContinue |
         Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
+    # Stop the transport after its daemon so it cannot be respawned during upgrade.
+    $if820Children | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 # Published names (oemNN.inf) of driver-store packages with this original INF
@@ -196,7 +205,7 @@ function Remove-SetupLeftovers([string]$localAppData) {
 # Settings, logs and heart-rate history in that folder stay.
 function Remove-ZipInstall([string]$localAppData, [string]$appData) {
     $dir = Join-Path $localAppData 'NTPods'
-    foreach ($f in 'ntpodsd.exe', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'fix-driver.ps1', 'rename-mic.ps1') {
+    foreach ($f in 'ntpodsd.exe', 'NTPods-IF820.exe', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'fix-driver.ps1', 'rename-mic.ps1') {
         Remove-Item (Join-Path $dir $f) -Force -ErrorAction SilentlyContinue
     }
     Remove-Item (Join-Path $dir 'winui') -Recurse -Force -ErrorAction SilentlyContinue

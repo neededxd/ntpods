@@ -65,7 +65,10 @@ $required = @(
     'driver\NTPodsAAP.sys', 'driver\ntpodsaap.cat', 'driver\NTPodsAAP.inf',
     'driver-mic\NTPodsMicPC.sys', 'driver-mic\ntpodsmicpc.cat', 'driver-mic\NTPodsMicPC.inf',
     'driver-mic-acx\AudioCodec.sys', 'driver-mic-acx\audiocodec.cat', 'driver-mic-acx\AudioCodec.inf',
-    'tools\devcon.exe', 'ntpodsd.exe', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll',
+    'tools\devcon.exe', 'ntpodsd.exe', 'NTPods-IF820.exe', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll',
+    'licenses\NTPods-GPL-3.0.txt', 'licenses\IF820-THIRD-PARTY-NOTICES.md',
+    'licenses\BTstack-LICENSE.txt', 'licenses\FDK-AAC-NOTICE.txt',
+    'licenses\LDAC-wrapper-LICENSE.txt', 'licenses\LDAC-LICENSE.txt',
     'winui\ntpods-winui.exe', 'fix-driver.ps1', 'rename-mic.ps1'
 ) | ForEach-Object { Join-Path $here $_ }
 $missing = @($required | Where-Object { -not (Test-Path $_) })
@@ -87,11 +90,12 @@ finally { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
 # The daemon owns the driver + AAP session + mic; the WinUI app is its IPC client.
 Write-Host "==> Copying the apps to $dest"
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-foreach ($f in 'ntpodsd.exe', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'fix-driver.ps1', 'rename-mic.ps1') {
+foreach ($f in 'ntpodsd.exe', 'NTPods-IF820.exe', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'fix-driver.ps1', 'rename-mic.ps1') {
     Copy-Item (Join-Path $here $f) $dest -Force
 }
 # The WinUI app ships as a self-contained folder.
 Copy-Item (Join-Path $here 'winui') $dest -Recurse -Force
+Copy-Item (Join-Path $here 'licenses') $dest -Recurse -Force
 # Files from a downloaded zip carry the internet zone mark; clear it on the
 # installed copy so startup and the scheduled tasks don't get blocked or prompted.
 Get-ChildItem $dest -Recurse -File | Unblock-File

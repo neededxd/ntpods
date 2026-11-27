@@ -327,6 +327,11 @@ its complete runtime folder but no additional firmware/SDK/Python installation.
   batteries and synchronized volume returned, and heart rate resumed with fresh
   samples. The user confirmed normal clear audio in both earbuds. No new pairing
   was required and VRChat heart-rate sharing remained disabled.
+- The original Windows installer build now also includes the IF820 host and
+  component notices. PowerShell/YAML/XML checks and a mocked shutdown test
+  verified payload declarations and isolation from a separately running
+  standalone app. The full legacy driver installer was not built or installed
+  during this change; the tested local release is the user-mode portable build.
 
 Factory conversion and its new RAM backup build are implemented and covered by
 mocked orchestration tests, but have not been physically tested on a stock
