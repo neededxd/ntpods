@@ -65,9 +65,9 @@ $hostLicenses = @{
     'NTPods-GPL-3.0.txt' = Join-Path $repo 'LICENSE'
     'IF820-THIRD-PARTY-NOTICES.md' = Join-Path $win 'if820\THIRD-PARTY-NOTICES.md'
     'BTstack-LICENSE.txt' = Join-Path $win 'if820\deps\btstack\LICENSE'
-    'FDK-AAC-NOTICE.txt' = Join-Path $win 'pico2w\firmware\3rd-party\fdk-aac\NOTICE'
-    'LDAC-wrapper-LICENSE.txt' = Join-Path $win 'pico2w\firmware\3rd-party\ldacBT\LICENSE'
-    'LDAC-LICENSE.txt' = Join-Path $win 'pico2w\firmware\3rd-party\ldacBT\libldac\LICENSE'
+    'FDK-AAC-NOTICE.txt' = Join-Path $win 'third-party\fdk-aac\NOTICE'
+    'LDAC-wrapper-LICENSE.txt' = Join-Path $win 'third-party\ldacBT\LICENSE'
+    'LDAC-LICENSE.txt' = Join-Path $win 'third-party\ldacBT\libldac\LICENSE'
 }
 foreach ($p in $hostLicenses.Values) {
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "IF820 redistribution notice missing: $p" }

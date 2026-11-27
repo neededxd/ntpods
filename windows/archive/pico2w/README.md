@@ -1,5 +1,11 @@
 # NTPods Pico 2 W
 
+This is the **archived Pico 2 W hardware project**, retained for source history
+and optional development. The active dongle is the [IF820](../../if820/README.md).
+Its builds do not depend on this archive. Shared codecs now live in
+[`../../third-party`](../../third-party/README.md), and SDK/compiler setup lives
+in [`../../toolchains/pico`](../../toolchains/pico/README.md).
+
 USB audio and optional AirPods controls for a **Raspberry Pi Pico 2 W + AirPods Pro 3**, using Windows' built-in USB Audio and USB serial drivers. The dongle owns the Bluetooth connection. The Windows control panel is an ordinary user-mode process; audio works with it closed.
 
 Start with [START-HERE.txt](START-HERE.txt). This fork contains source; generated images and build caches are not committed. Run **BUILD-FIRMWARE.cmd** first to produce `dist/NTPods-Pico2W.uf2` and its verification manifest. See the prerequisites below.
@@ -61,20 +67,20 @@ The inherited audio firmware runs the RP2350 at **250 MHz / 1.20 V**, above its 
 
 ## Source and build
 
-- `firmware/`: complete USBPods two-way source, based on upstream commit `d18d083bc52de3143d8d922c4abaae865cc0dc28` / `v1.0.0`, with local changes.
-- `../daemon/src/aap.rs`: NTPods protocol implementation. This adaptation was based on upstream NTPods commit `188e45df20259b616ce155be812086259d1a2488`; the fork retains that history without a duplicate reference checkout.
+- `firmware/`: board-specific USBPods two-way source, based on upstream commit `d18d083bc52de3143d8d922c4abaae865cc0dc28` / `v1.0.0`, with local changes. Its FDK-AAC and LDAC dependencies are shared in `../../third-party/`.
+- `../../daemon/src/aap.rs`: NTPods protocol implementation. This adaptation was based on upstream NTPods commit `188e45df20259b616ce155be812086259d1a2488`; the fork retains that history without a duplicate reference checkout.
 - `scripts/`: dependency setup, build, verification, flashing and Windows control panel.
-- `dependencies.lock.json`: pinned SDK commit and checksummed official portable build tools.
-- `deps/`, `tools/`: local SDK and toolchain. No global installation or permanent PATH change is made.
+- `dependencies.lock.json`: original firmware and recovery-image pins, with a reference to the shared toolchain lock.
+- `../../toolchains/pico/dependencies.lock.json`: pinned SDK and checksummed official portable build tools. Their downloaded `deps/` and `tools/` stay in that shared folder; no global installation or permanent PATH change is made.
 - `dist/firmware-manifest.json`: firmware SHA-256, source base and source-tree digest.
 
-The build requires Git, CMake, Ninja and Python on PATH. The setup script downloads the project-local **Pico SDK 2.1.1**, **Arm GCC 14.2.Rel1**, **picotool 2.1.1**, and **pioasm 2.1.1**. It applies the upstream TinyUSB panic fix before compiling.
+The build requires Git, CMake, Ninja and Python on PATH. The setup wrapper prepares the shared **Pico SDK 2.1.1**, **Arm GCC 14.2.Rel1**, **picotool 2.1.1**, and **pioasm 2.1.1**. It applies the upstream TinyUSB panic fix before compiling.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Build-Firmware.ps1
 ```
 
-The build produces `dist/NTPods-Pico2W.uf2`, its ELF and the updated manifest. Once built, flashing does not require any build tools or internet access. The manifest records the pinned USBPods base commit separately from the enclosing fork revision and hashes the actual firmware source tree, including local changes.
+The build uses `build/firmware/` and produces `dist/NTPods-Pico2W.uf2`, its ELF and the updated manifest. Once built, flashing does not require any build tools or internet access. The manifest records the pinned USBPods base commit separately from the enclosing fork revision, hashes the firmware plus shared codec sources, and records the shared toolchain lock digest.
 
 ## Verification
 

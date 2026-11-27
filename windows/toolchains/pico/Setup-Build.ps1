@@ -1,11 +1,12 @@
-# Downloads a project-local, pinned Windows build environment. No administrator
+# Downloads the shared, pinned RP2040/RP2350 Windows build environment. No administrator
 # rights, global PATH edits, driver installation, or board access is required.
 [CmdletBinding()]
-param()
+param([string]$ToolchainRoot)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$projectDir = Split-Path -Parent $PSScriptRoot
-$lock = Get-Content -LiteralPath (Join-Path $projectDir 'dependencies.lock.json') -Raw | ConvertFrom-Json
+if (-not $ToolchainRoot) { $ToolchainRoot = $PSScriptRoot }
+$projectDir = [IO.Path]::GetFullPath($ToolchainRoot)
+$lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'dependencies.lock.json') -Raw | ConvertFrom-Json
 $toolsDir = Join-Path $projectDir 'tools'
 $sdkDir = Join-Path $projectDir 'deps/pico-sdk'
 $git = (Get-Command git.exe -ErrorAction Stop).Source
@@ -68,7 +69,7 @@ Invoke-CheckedGit ($allGit + @('submodule', 'update', '--init', '--depth', '1', 
 
 $tinyusbDir = Join-Path $sdkDir 'lib/tinyusb'
 $tinyGit = Git-Options $tinyusbDir
-$patch = Join-Path $projectDir 'firmware/patches/tinyusb-0.18-rp2350-panic-fix.patch'
+$patch = Join-Path $PSScriptRoot 'patches/tinyusb-0.18-rp2350-panic-fix.patch'
 if (-not (Test-Path -LiteralPath $patch)) { throw "Missing required USB stability patch: $patch" }
 # An already-applied patch passes the reverse check; never apply it twice.
 $savedErrorAction = $ErrorActionPreference

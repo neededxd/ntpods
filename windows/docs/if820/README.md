@@ -134,13 +134,13 @@ bridge updates, with offline firmware/programming tools embedded in the WinUI
 assembly. See [Firmware setup](FIRMWARE-SETUP.md) for supported hardware, recovery,
 backups, build inputs and the complete portable app package.
 
-Prerequisites: Windows x64, Visual Studio C++ build tools and desktop MSBuild, .NET 10 SDK, CMake, and the included `windows/if820` and `windows/pico2w` source folders. Dependency downloads require network access. Rust, Cargo and NuGet caches stay under this project's `tools` folder; setup does not change the global PATH.
+Prerequisites: Windows x64, Visual Studio C++ build tools and desktop MSBuild, .NET 10 SDK, CMake, and the included `windows/if820`, `windows/third-party` and `windows/toolchains/pico` folders. The archived Pico 2 W project is not a build dependency. Dependency downloads require network access. Rust, Cargo and NuGet caches stay under this project's `tools` folder; setup does not change the global PATH.
 
 Run these commands from `windows` in PowerShell:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Prepare-BuildTools.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File pico2w\scripts\Setup-Build.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File toolchains\pico\Setup-Build.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File if820\scripts\Setup-HostDependencies.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Build-Host.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Build-Daemon.ps1

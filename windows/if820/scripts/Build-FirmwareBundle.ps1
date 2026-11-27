@@ -1,10 +1,10 @@
 # Build the offline setup payload embedded in the WinUI assembly. No device access.
 [CmdletBinding()]
-param([string]$PicoProject,[string]$VendorSource,[switch]$SkipFirmwareBuild,[switch]$SkipHelperBuild)
+param([Alias('PicoProject')][string]$ToolchainRoot,[string]$VendorSource,[switch]$SkipFirmwareBuild,[switch]$SkipHelperBuild)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $project=Split-Path -Parent $PSScriptRoot
-if (-not $PicoProject) { $PicoProject=Join-Path (Split-Path -Parent $project) 'pico2w' }
+if (-not $ToolchainRoot) { $ToolchainRoot=Join-Path (Split-Path -Parent $project) 'toolchains/pico' }
 $dist=Join-Path $project 'dist'
 $work=Join-Path $project ('build-setup-bundle\'+[Guid]::NewGuid().ToString('N'))
 $downloads=Join-Path $project 'tools\setup-downloads'
@@ -45,8 +45,8 @@ function Vendor-Asset([string]$LocalRelative,[string]$Name,[string]$FileHash,[st
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (-not $SkipFirmwareBuild) {
-    & (Join-Path $PSScriptRoot 'Build-Firmware.ps1') -PicoProject $PicoProject
-    & (Join-Path $PSScriptRoot 'Build-BackupFirmware.ps1') -PicoProject $PicoProject
+    & (Join-Path $PSScriptRoot 'Build-Firmware.ps1') -ToolchainRoot $ToolchainRoot
+    & (Join-Path $PSScriptRoot 'Build-BackupFirmware.ps1') -ToolchainRoot $ToolchainRoot
 }
 if (-not $SkipHelperBuild) { & (Join-Path $PSScriptRoot 'Build-SetupHelper.ps1') }
 Add-File (Join-Path $dist 'NTPods-IF820-Bridge.uf2') 'bridge.uf2'
@@ -59,8 +59,8 @@ foreach ($file in Get-ChildItem -LiteralPath (Join-Path $dist 'setup-helper\lice
     Add-File $file.FullName ('licenses\helper\'+$file.FullName.Substring((Join-Path $dist 'setup-helper\licenses').Length).TrimStart('\'))
 }
 foreach ($file in Get-ChildItem -LiteralPath (Join-Path $project 'licenses') -File) {Add-File $file.FullName ('licenses\'+$file.Name)}
-Add-File (Join-Path $PicoProject 'deps\pico-sdk\LICENSE.TXT') 'licenses\Pico-SDK-LICENSE.txt'
-Add-File (Join-Path $PicoProject 'deps\pico-sdk\lib\tinyusb\LICENSE') 'licenses\TinyUSB-LICENSE.txt'
+Add-File (Join-Path $ToolchainRoot 'deps\pico-sdk\LICENSE.TXT') 'licenses\Pico-SDK-LICENSE.txt'
+Add-File (Join-Path $ToolchainRoot 'deps\pico-sdk\lib\tinyusb\LICENSE') 'licenses\TinyUSB-LICENSE.txt'
 Add-File (Join-Path (Split-Path -Parent (Split-Path -Parent $project)) 'LICENSE') 'licenses\NTPods-GPL-3.0.txt'
 Vendor-Asset 'hci-v1.0.0\IF820_INT_ANT_HCI_download_v1.0.0.hex' 'IF820_INT_ANT_HCI_download_v1.0.0.hex' '54dee38eecdf13456016d5d52782ab335b307d154067b7d54fad4c228b13a27b' 'https://github.com/user-attachments/files/28354552/IF820_HCI_download_v1.0.0.zip' '8e5902c1a3653653727428976ce9746d5abec7f79793b0a2f583d8db0bf1a542' 'IF820_HCI_download_v1.0.0.zip'
 Vendor-Asset 'flasher-v2.1.0\if820_flasher_cli.exe' 'if820_flasher_cli.exe' '004c0f5fac718911c45989d26054adf8fa0f4aada93d36dac6d6514a8f8a7d92' 'https://github.com/Ezurio/Vela_IF820_Firmware/releases/download/v1.4.18.18/if820_flasher_cli-Windows-v2.1.0.zip' '4145c145f5a2045323c2d32fef2fe5201abaace8e5441f5ad8e823d112ec8588' 'if820_flasher_cli-Windows-v2.1.0.zip'

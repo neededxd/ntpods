@@ -4,6 +4,6 @@
     "url": "https://github.com/bluekitchen/btstack.git",
     "commit": "9edb5d82ea6ec4466a393415d65030929330acdf"
   },
-  "codecs": "../pico2w/firmware/3rd-party; provenance in ../pico2w/dependencies.lock.json",
-  "sdk": "../pico2w/dependencies.lock.json"
+  "codecs": "../third-party; provenance in ../third-party/README.md",
+  "sdk": "../toolchains/pico/dependencies.lock.json"
 }

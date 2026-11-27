@@ -60,7 +60,7 @@ fresh inspection before retrying.
 After the normal Windows build-tool setup, prepare the pinned Pico toolchain:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File windows\pico2w\scripts\Setup-Build.ps1
+powershell -ExecutionPolicy Bypass -File windows\toolchains\pico\Setup-Build.ps1
 powershell -ExecutionPolicy Bypass -File windows\scripts\Build-WinUI.ps1 -Stage
 powershell -ExecutionPolicy Bypass -File windows\scripts\Package-UserApp.ps1
 ```
@@ -70,7 +70,9 @@ powershell -ExecutionPolicy Bypass -File windows\scripts\Package-UserApp.ps1
 frozen setup helper, obtains the pinned vendor inputs, validates the firmware,
 and generates the ZIP and manifest embedded by WinUI. Compilation never accesses
 USB devices. Existing local toolchains/vendor files can be supplied with
-`-PicoProject` and `-VendorSource`. `-SkipFirmwareBundleBuild` is for UI-only
+`-ToolchainRoot` and `-VendorSource`. The default toolchain root is
+`windows/toolchains/pico`; it is independent of the archived Pico 2 W project.
+`-SkipFirmwareBundleBuild` is for UI-only
 iteration after a verified bundle has already been generated.
 
 `Package-UserApp.ps1` creates a complete portable ZIP including the daemon,

@@ -28,7 +28,7 @@ jobs:
           python -m pip install ninja==1.11.1.4
           if ($LASTEXITCODE) { throw 'Ninja setup failed' }
           ./windows/scripts/Prepare-BuildTools.ps1
-          ./windows/pico2w/scripts/Setup-Build.ps1
+          ./windows/toolchains/pico/Setup-Build.ps1
           ./windows/if820/scripts/Setup-HostDependencies.ps1
       - name: Build and test user-mode app
         shell: pwsh

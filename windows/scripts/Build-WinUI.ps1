@@ -1,9 +1,9 @@
 [CmdletBinding()]
-param([switch]$NoRestore, [switch]$Stage, [switch]$SkipFirmwareBundleBuild, [string]$PicoProject, [string]$VendorSource)
+param([switch]$NoRestore, [switch]$Stage, [switch]$SkipFirmwareBundleBuild, [Alias('PicoProject')][string]$ToolchainRoot, [string]$VendorSource)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 if (-not $SkipFirmwareBundleBuild) {
-    & (Join-Path $project 'if820\scripts\Build-FirmwareBundle.ps1') -PicoProject $PicoProject -VendorSource $VendorSource
+    & (Join-Path $project 'if820\scripts\Build-FirmwareBundle.ps1') -ToolchainRoot $ToolchainRoot -VendorSource $VendorSource
 }
 $setupArchive=Join-Path $project 'if820\dist\setup-bundle.zip'
 $setupManifest=Get-Content -LiteralPath (Join-Path $project 'if820\dist\setup-manifest.json') -Raw | ConvertFrom-Json

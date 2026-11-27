@@ -108,7 +108,7 @@ pico-sdk 2.1.1 bundles TinyUSB 0.18.0, which has a spurious `panic("ep %02X was 
 A ready-made patch is included in this repository:
 
 ```sh
-git -C "$PICO_SDK_PATH/lib/tinyusb" apply /path/to/this/repo/patches/tinyusb-0.18-rp2350-panic-fix.patch
+git -C "$PICO_SDK_PATH/lib/tinyusb" apply /path/to/ntpods/windows/toolchains/pico/patches/tinyusb-0.18-rp2350-panic-fix.patch
 ```
 
 **The firmware builds fine without this patch — and then crashes at runtime.** Don't skip it. (If you build with the Raspberry Pi Pico VS Code extension, the same patch must be applied to the extension's copy of the SDK.)
@@ -132,5 +132,5 @@ This fork as a whole is distributed under the **GNU General Public License v3.0*
 - Third-party components keep their own licenses:
   - [libldac](https://android.googlesource.com/platform/external/libldac) — Apache-2.0, © Sony Corporation. Note Sony's [LDAC certification requirement](https://www.sony.net/Products/LDAC/aosp/) for products.
   - [ldacBT](https://github.com/EHfive/ldacBT) — Apache-2.0, © Huang-Huang Bao
-  - [FDK AAC](https://github.com/mstorsjo/fdk-aac) — Software License for the Fraunhofer FDK AAC Codec Library for Android (see `3rd-party/fdk-aac/NOTICE`)
+  - [FDK AAC](https://github.com/mstorsjo/fdk-aac) — Software License for the Fraunhofer FDK AAC Codec Library for Android (see `../../../third-party/fdk-aac/NOTICE`)
   - TinyUSB (MIT) and BTstack (BlueKitchen license) are used via the Raspberry Pi Pico SDK.

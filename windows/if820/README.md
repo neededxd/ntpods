@@ -142,13 +142,13 @@ The custom USB identity is `VID_CAFE&PID_4012`; HCI is interface `MI_00`, PCM is
 Build commands:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\pico2w\scripts\Setup-Build.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\toolchains\pico\Setup-Build.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Setup-HostDependencies.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Build-Firmware.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Build-Host.ps1
 ```
 
-Source builds reuse the Pico SDK, Arm tools and FDK-AAC/LDAC source in the sibling `../pico2w/` folder. `Setup-HostDependencies.ps1` fetches and verifies the pinned BTstack revision in `dependencies.lock.json`; it refuses to reset an existing checkout with a different revision or local changes. Building only the host needs the vendored codec source and BTstack, not the Arm tools. The built Windows executable links its runtime and codecs statically and does not require those development dependencies at runtime. Building the host requires Visual Studio 2022 C++ Build Tools and CMake.
+Source builds use FDK-AAC/LDAC from `../third-party/` and the pinned Pico SDK/Arm tools from `../toolchains/pico/`. The Pico SDK builds the IF820's RP2040 USB bridge; no Pico 2 W board project is required. The earlier Pico project is retained separately under `../archive/pico2w/`. `Setup-HostDependencies.ps1` fetches and verifies the pinned BTstack revision in `dependencies.lock.json`; it refuses to reset an existing checkout with a different revision or local changes. Building only the host needs the vendored codec source and BTstack, not the Arm tools. The built Windows executable links its runtime and codecs statically and does not require those development dependencies at runtime. Building the host requires Visual Studio 2022 C++ Build Tools and CMake.
 
 This source checkout excludes release binaries, device backups and private runtime logs. Build the host and bridge before using their launchers. Initial radio setup also needs the vendor files listed in [VENDOR-INPUTS.md](VENDOR-INPUTS.md); `Setup-DongleTools.ps1` installs Python packages only. The optional RAM backup utility's source is retained in `firmware-backup/`. No dongle is programmed by any build or dependency setup script.
 

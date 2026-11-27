@@ -16,7 +16,9 @@ MSI below retain their original driver requirements.
 
 Start with the [IF820 app build and installation guide](windows/docs/if820/README.md).
 The [standalone IF820 companion](windows/if820/README.md) and the earlier
-[Pico 2 W project](windows/pico2w/README.md) are also retained as source.
+[Pico 2 W project](windows/archive/pico2w/README.md) are also retained as source.
+IF820 builds use shared [codec sources](windows/third-party/README.md) and
+[firmware tools](windows/toolchains/pico/README.md), independently of that archive.
 See [validation and limitations](windows/docs/if820/VALIDATION.md) and
 [head-gesture/latency feasibility](windows/docs/if820/FUTURE-FEATURES.md).
 Head gestures and a selectable low-latency mode remain unimplemented.
@@ -98,5 +100,5 @@ how to undo it.
 NTPods is GPL-3.0, same as LibrePods. Components brought in by the dongle builds
 retain their own licenses, including FDK-AAC, LDAC and BTstack; the NTPods license
 does not replace those terms. See the [IF820 notices](windows/if820/THIRD-PARTY-NOTICES.md)
-and [Pico notices](windows/pico2w/THIRD-PARTY-NOTICES.md) before distributing a build.
+and [Pico notices](windows/archive/pico2w/THIRD-PARTY-NOTICES.md) before distributing a build.
 AirPods is a trademark of Apple Inc. This project isn't affiliated with Apple.

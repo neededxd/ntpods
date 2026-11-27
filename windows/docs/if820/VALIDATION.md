@@ -339,6 +339,42 @@ dongle. Cold BOOTSEL recovery is limited to identities verified by a previous
 controlled transition; unrelated or unidentified RP2040 disks are blocked. CI
 workflow and clean-machine packaging checks are separate from the local results.
 
+## Shared dependency layout: 27 November 2026
+
+The former `windows/pico2w` project is retained under
+`windows/archive/pico2w`. Its shared FDK-AAC/LDAC sources and notices moved to
+`windows/third-party`, and the pinned Pico SDK/tool bootstrap and TinyUSB patch
+moved to `windows/toolchains/pico`. The active IF820 build and release paths now
+use those shared locations without depending on the archived board project.
+The Pico SDK remains necessary for building the IF820's RP2040 USB bridge.
+
+Validation from the new locations:
+
+- All **492** relocated codec files match their original Git blob hashes.
+- The shared bootstrap prepared the pinned SDK and tools and applied the existing
+  TinyUSB patch. A fresh IF820 host build and all included self-tests passed.
+- Fresh bridge and RAM backup builds passed. Their UF2 SHA256 values remain
+  `161f03a4781f59ed97354ce9366bb1777d25cd716b36d7dd268f2a64972b87f6`
+  and `e7826f7fc22cf05e57b0a6896d95b182c564ffb432001b746dbfa5a42f4d8cc6`,
+  respectively, identical to the pre-relocation images.
+- The WinUI build and contract tests passed, including extraction and validation
+  of the actual **111-file** embedded setup bundle. Complete app packaging staged
+  and hashed **577 files**, including notices from the shared codec directory.
+- The archived project's **32** mocked flash-helper checks and panel self-test
+  passed without opening device ports. Its complete firmware was not rebuilt.
+- Active build, packaging and CI references were checked for dependencies on the
+  archived project; none remain. Both CI workflows use the shared bootstrap.
+
+Local logs are `logs/neutral-toolchain-setup.log`, `logs/neutral-host-build.log`,
+`logs/neutral-firmware-bundle.log`, `logs/neutral-winui-build.log`,
+`logs/neutral-contract-tests.log` and `logs/neutral-package.log`. The local WinUI
+build retained existing nullable/platform warnings and could not query NuGet's
+vulnerability service; compilation and tests succeeded. Clean-run CI evidence is
+recorded by the workflow on the relocation commit.
+
+Earlier physical validation entries describe the binaries used at the time.
+This source relocation did not flash hardware or replace the installed app.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

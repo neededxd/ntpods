@@ -41,15 +41,16 @@ pico_sdk_init()
 
 
 #LDAC https://github.com/EHfive/ldacBT
-add_subdirectory(3rd-party/ldacBT)
+set(CODECS_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../third-party" CACHE PATH "Shared pinned audio codec sources")
+add_subdirectory("${CODECS_ROOT}/ldacBT" "${CMAKE_BINARY_DIR}/ldacBT")
 
 
 # FDK-AAC (encoder only)
-set(FDK_DIR ${CMAKE_CURRENT_LIST_DIR}/3rd-party/fdk-aac)
+set(FDK_DIR "${CODECS_ROOT}/fdk-aac")
 set(FDK_BUILD_DIR ${CMAKE_BINARY_DIR}/fdk-aac)
 
 
-add_subdirectory(${FDK_DIR} ${FDK_BUILD_DIR})
+add_subdirectory("${FDK_DIR}" "${FDK_BUILD_DIR}")
 target_compile_definitions(fdk-aac PUBLIC FDK_ARM_ARCH)
 
 
@@ -80,9 +81,9 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 
 
 target_include_directories(${PROJECT_NAME} PRIVATE
-        3rd-party/ldacBT/libldac/inc
-        3rd-party/ldacBT/libldac/abr/inc
-        3rd-party/fdk-aac
+        "${CODECS_ROOT}/ldacBT/libldac/inc"
+        "${CODECS_ROOT}/ldacBT/libldac/abr/inc"
+        "${CODECS_ROOT}/fdk-aac"
 )
 
 

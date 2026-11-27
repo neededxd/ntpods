@@ -1,6 +1,9 @@
 NTPods Pico 2 W - AirPods Pro 3
 ==============================
 
+Archived hardware project. The active IF820 project is in windows\if820.
+Shared codecs and SDK tools are in windows\third-party and windows\toolchains.
+
 This is a source checkout; compiled images are not committed. First install Git,
 CMake, Ninja and Python on PATH, then run BUILD-FIRMWARE.cmd. It downloads pinned
 build dependencies and produces dist\NTPods-Pico2W.uf2 plus a verified manifest.

@@ -89,9 +89,9 @@ Assert-File $hostNotices
 Copy-ChangedFile $hostNotices (Join-Path $licenses 'IF820-THIRD-PARTY-NOTICES.md')
 $componentLicenses = @{
     'BTstack-LICENSE.txt' = 'if820\deps\btstack\LICENSE'
-    'FDK-AAC-NOTICE.txt' = 'pico2w\firmware\3rd-party\fdk-aac\NOTICE'
-    'LDAC-wrapper-LICENSE.txt' = 'pico2w\firmware\3rd-party\ldacBT\LICENSE'
-    'LDAC-LICENSE.txt' = 'pico2w\firmware\3rd-party\ldacBT\libldac\LICENSE'
+    'FDK-AAC-NOTICE.txt' = 'third-party\fdk-aac\NOTICE'
+    'LDAC-wrapper-LICENSE.txt' = 'third-party\ldacBT\LICENSE'
+    'LDAC-LICENSE.txt' = 'third-party\ldacBT\libldac\LICENSE'
 }
 foreach ($name in $componentLicenses.Keys) {
     $source = Join-Path $project $componentLicenses[$name]

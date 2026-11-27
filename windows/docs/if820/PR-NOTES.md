@@ -46,8 +46,10 @@ branch `feature/if820-user-mode`; upstream remains `arctumn/ntpods`.
   older firmware and the separate standalone panel retain legacy gain.
 - Preserves manual volume changes during Conversation Awareness and clears
   pending reductions on microphone activation, feature-off and disconnect.
-- Retains standalone IF820 and earlier Pico source, build dependencies, tests,
-  recovery source and licenses under `windows/if820` and `windows/pico2w`.
+- Retains standalone IF820 source under `windows/if820` and the earlier Pico
+  project under `windows/archive/pico2w`. Shared codecs and their notices live
+  in `windows/third-party`; the pinned firmware SDK, tools and patch are managed
+  from `windows/toolchains/pico`. IF820 builds do not depend on the archive.
 - Adds a per-user installer that backs up replaced files, preserves data and
   migrates existing startup to the main app. The upstream MSI remains separate.
 

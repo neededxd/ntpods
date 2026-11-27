@@ -1,0 +1,16 @@
+{
+    "schemaVersion":  1,
+    "board":  "pico2_w",
+    "firmware":  {
+                     "url":  "https://github.com/han-um/USBPods-Pico2W-2-way-audio-implement.git",
+                     "ref":  "v1.0.0",
+                     "commit":  "d18d083bc52de3143d8d922c4abaae865cc0dc28",
+                     "recovery":  {
+                                      "file":  "USBPods-Pico2W-v1.0.0.uf2",
+                                      "url":  "https://github.com/han-um/USBPods-Pico2W-2-way-audio-implement/releases/download/v1.0.0/PicoW_USB_BT_Audio.uf2",
+                                      "sha256":  "b9ff47d45aed5ba31692d1c7e0e137ad8d197a4dcc5531a5c50bf01b8db58d5a"
+                                  }
+                 },
+    "toolchain":  "../../toolchains/pico/dependencies.lock.json",
+    "codecs":  "../../third-party"
+}

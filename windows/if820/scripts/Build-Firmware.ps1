@@ -1,12 +1,12 @@
 [CmdletBinding()]
-param([ValidateRange(1,64)][int]$Jobs = 8, [string]$PicoProject)
+param([ValidateRange(1,64)][int]$Jobs = 8, [Alias('PicoProject')][string]$ToolchainRoot)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
-if (-not $PicoProject) { $PicoProject = Join-Path (Split-Path -Parent $project) 'pico2w' }
-$sdk = Join-Path $picoProject 'deps/pico-sdk'
-$arm = Join-Path $picoProject 'tools/arm'
-$picotool = Join-Path $picoProject 'tools/picotool/picotool'
-$pioasm = Join-Path $picoProject 'tools/pico-sdk-tools/pioasm'
+if (-not $ToolchainRoot) { $ToolchainRoot = Join-Path (Split-Path -Parent $project) 'toolchains/pico' }
+$sdk = Join-Path $ToolchainRoot 'deps/pico-sdk'
+$arm = Join-Path $ToolchainRoot 'tools/arm'
+$picotool = Join-Path $ToolchainRoot 'tools/picotool/picotool'
+$pioasm = Join-Path $ToolchainRoot 'tools/pico-sdk-tools/pioasm'
 $ninja = (Get-Command ninja.exe -ErrorAction Stop).Source
 $python = (Get-Command python.exe -ErrorAction Stop).Source
 $build = Join-Path $project 'build-firmware'
