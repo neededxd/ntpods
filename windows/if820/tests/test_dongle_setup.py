@@ -118,18 +118,21 @@ class SetupTests(unittest.TestCase):
             record = {"file": "factory/IF820-RAM-Backup.uf2", "bytes": 512,
                       "sha256": hashlib.sha256(image.read_bytes()).hexdigest()}
             # Vendor pins are tested independently; isolate the RAM manifest.
-            vendor = {"hci": {"file": "vendor/IF820_INT_ANT_HCI_download_v1.0.0.hex", "sha256": "a"},
-                      "flasher": {"file": "vendor/if820_flasher_cli.exe", "sha256": "b"}}
-            pins = {v["file"]: v["sha256"] for v in vendor.values()}
+            vendor = {"hci": {"file": "vendor/IF820_INT_ANT_HCI_download_v1.0.0.hex"},
+                      "flasher": {"file": "vendor/if820_flasher_cli.exe"}}
             (root / "vendor").mkdir()
-            for value in vendor.values(): (root / value["file"]).write_text(value["sha256"])
-            real_hash = setup.admin.sha256
-            def test_hash(path): return pins[str(path.relative_to(root)).replace("\\", "/")] if path.parent.name == "vendor" else real_hash(path)
+            for name, value in vendor.items():
+                fixture = root / value["file"]
+                fixture.write_bytes(name.encode("ascii"))
+                value["sha256"] = setup.admin.sha256(fixture)
+            pins = {v["file"]: v["sha256"] for v in vendor.values()}
             (root / "firmware.json").write_text(json.dumps({"backup": record, "vendor": vendor}))
-            with patch.dict(setup.PINS, pins, clear=True), patch.object(setup.admin, "sha256", side_effect=test_hash):
+            # Use real file hashes: Resources resolves Windows short-path aliases,
+            # so comparing its paths lexically with an unresolved TEMP is invalid.
+            with patch.dict(setup.PINS, pins, clear=True):
                 self.assertEqual(setup.Resources(root).factory_assets(), record["sha256"])
                 image.write_bytes(uf2(0x10000000))
-                record["sha256"] = real_hash(image)
+                record["sha256"] = setup.admin.sha256(image)
                 (root / "firmware.json").write_text(json.dumps({"backup": record, "vendor": vendor}))
                 with self.assertRaises(RuntimeError): setup.Resources(root).factory_assets()
 
