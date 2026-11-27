@@ -62,18 +62,17 @@ pub fn get() -> Option<u8> {
 }
 
 pub fn set(percent: u8) {
+    let _ = try_set(percent);
+}
+
+fn try_set(percent: u8) -> bool {
     if let Ok(vol) = endpoint() {
         let level = percent.min(100) as f32 / 100.0;
         unsafe {
-            let _ = vol.SetMasterVolumeLevelScalar(level, std::ptr::null());
+            return vol.SetMasterVolumeLevelScalar(level, std::ptr::null()).is_ok();
         }
     }
-}
-
-pub fn step(delta: i32) {
-    if let Some(cur) = get() {
-        set((cur as i32 + delta).clamp(0, 100) as u8);
-    }
+    false
 }
 
 pub fn is_muted() -> bool {
@@ -155,8 +154,30 @@ pub fn any_render_active() -> bool {
 /// Mirrors the app's MediaController::handle_conversational_awareness.
 #[derive(Default)]
 pub struct ConvDuck {
-    original: Option<u8>,
-    started: bool,
+    state: crate::conv_duck::DuckState,
+    endpoint_id: Option<String>,
+}
+
+// Pin the device identity and use the same interface for the read and write.
+// A disconnect/default-output switch must not restore a different speaker.
+fn duck_endpoint() -> Option<(String, IAudioEndpointVolume, u8)> {
+    unsafe {
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = render_device(&enumerator).ok()?;
+        let raw = device.GetId().ok()?;
+        let id = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+        let id = id?;
+        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+        let current = volume.GetMasterVolumeLevelScalar().ok()?;
+        Some((id, volume, (current * 100.0).round().clamp(0.0, 100.0) as u8))
+    }
+}
+
+fn set_duck_endpoint(endpoint: &Option<(String, IAudioEndpointVolume, u8)>, percent: u8) -> bool {
+    endpoint.as_ref().is_some_and(|(_, volume, _)| unsafe {
+        volume.SetMasterVolumeLevelScalar(percent.min(100) as f32 / 100.0, std::ptr::null()).is_ok()
+    })
 }
 
 impl ConvDuck {
@@ -166,45 +187,45 @@ impl ConvDuck {
     /// LibrePods PR #655: 1 = start (→25%), 2 = reduce (→15%), 3 = partial
     /// (→min(original,25)), 4/6/7 = end (→restore original).
     pub fn on_status(&mut self, status: u8) {
-        match status {
-            1 => {
-                let cur = get().unwrap_or(0);
-                if !self.started {
-                    self.original = Some(cur);
-                    self.started = true;
-                }
-                if self.original.unwrap_or(cur) > 25 {
-                    set(25);
-                }
-            }
-            2 => {
-                if let Some(orig) = self.original {
-                    if orig > 15 {
-                        set(15);
-                    }
-                }
-            }
-            3 => {
-                if self.started {
-                    if let Some(orig) = self.original {
-                        set(orig.min(25));
-                    }
-                }
-            }
-            4 | 6 | 7 => self.restore(),
-            _ => {}
+        let endpoint = duck_endpoint();
+        let id = endpoint.as_ref().map(|(id, _, _)| id.as_str());
+        if self.state.active() && self.endpoint_id.as_deref() != id {
+            self.state.restore(None);
+            self.endpoint_id = None;
+            crate::log("CA: cleared because audio endpoint changed or became unavailable");
+            return;
+        }
+        if !self.state.active() { self.endpoint_id = id.map(str::to_owned); }
+        let current = endpoint.as_ref().map(|(_, _, current)| *current);
+        let target = self.state.on_status(status, current);
+        let applied = target.map(|level| set_duck_endpoint(&endpoint, level));
+        if applied == Some(false) { self.state.user_override(); }
+        if !self.state.active() { self.endpoint_id = None; }
+        crate::log(&format!("CA: status={status} current={current:?} target={target:?} applied={applied:?}"));
+    }
+
+    pub fn user_set(&mut self, percent: u8) {
+        if self.state.user_override() { crate::log("CA: manual volume overrides current conversation"); }
+        set(percent);
+    }
+
+    pub fn user_step(&mut self, delta: i32) {
+        if let Some(current) = get() {
+            self.user_set((current as i32 + delta).clamp(0, 100) as u8);
+        } else {
+            self.state.user_override();
         }
     }
 
     /// Restore the pre-duck volume immediately (e.g. the user turned CA off while
     /// it was mid-duck — no end event will come, so we'd be stuck low otherwise).
-    pub fn restore(&mut self) {
-        if self.started {
-            if let Some(orig) = self.original {
-                set(orig);
-            }
-            self.started = false;
-            self.original = None;
-        }
+    pub fn restore(&mut self, reason: &str) {
+        if !self.state.active() { return; }
+        let endpoint = duck_endpoint().filter(|(id, _, _)| self.endpoint_id.as_ref() == Some(id));
+        let current = endpoint.as_ref().map(|(_, _, current)| *current);
+        let target = self.state.restore(current);
+        let applied = target.map(|level| set_duck_endpoint(&endpoint, level));
+        self.endpoint_id = None;
+        crate::log(&format!("CA: clear reason={reason} current={current:?} target={target:?} applied={applied:?}"));
     }
 }

@@ -65,6 +65,19 @@ The user reported lower maximum loudness than their phone while Windows volume w
 
 The existing direct AVRCP PLAY/PAUSE commands still do not retry a locally busy result, so a gesture can occasionally need repeating. This update does not implement two-way synchronization of earbud volume gestures with the Windows slider.
 
+## Conversation Awareness restoration: 27 November 2026
+
+A later report described music staying quieter after voices were heard. AVRCP remained at 127/127, and a read-only mixer snapshot showed no reduced application-session slider. No contemporaneous CA-event trace established the cause of that particular drop. The user subsequently clarified that their work meeting was on another laptop's speakers. The defects below were found by source review; fixing them does not establish that CA caused the earlier observed drop.
+
+The daemon previously retained a stale pre-conversation volume after manual adjustments, and microphone activation or link teardown could leave a pending reduction. The update preserves manual/external changes, checks endpoint identity before restoring, serializes microphone activation with CA events, and clears pending cycles when CA is disabled or the link ends.
+
+- The release build and **19 daemon tests** passed, including six deterministic CA ownership tests covering normal restoration, repeated events, manual/external changes, quiet or unreadable endpoints and cycle clearing. Separate source review checked endpoint identity and lock ordering. These are regression tests, not a physical speech-triggered reproduction.
+- After the user authorized installation, all **575 payload files** were verified and the installed daemon hash matched the build. The standalone installation and history were preserved.
+- The installed main app reconnected through IF820 with current batteries, confirmed Bluetooth volume 127/127, active playback/microphone transport and fresh heart-rate readings. Its new diagnostics showed CA events ignored while the microphone was active. Evidence: local `ca-installed-connection.json` and the installed daemon log.
+- No feature preference or Windows volume was changed by the installation checks; the user continued adjusting those controls during validation. A physical CA/manual-slider/end-of-conversation test remains to be performed when convenient.
+
+If the selected output changes during a conversation, the cycle is discarded without altering the new device; the former output may retain its reduced level. There is no arbitrary timeout that raises audio during ongoing speech.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

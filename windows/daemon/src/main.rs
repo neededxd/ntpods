@@ -25,6 +25,7 @@ mod media;
 mod micpipe;
 mod rename;
 mod volume;
+mod conv_duck;
 
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -208,13 +209,26 @@ struct Ctx {
 impl Ctx {
     fn mac(&self) -> u64 { self.mac.load(Ordering::Relaxed) }
     fn clear_link(&self) {
-        self.mic_on.store(false,Ordering::Relaxed);
+        {
+            let mut duck = self.conv_duck.lock().unwrap();
+            duck.restore("link cleared");
+            self.mic_on.store(false,Ordering::Relaxed);
+        }
         let mut retry = self.hr_retry.lock().unwrap();
         retry.cancel();
         self.hr_got_sample.store(false,Ordering::Relaxed);
         self.hr_stream_live.store(false,Ordering::Relaxed);
         let mut s=self.state.lock().unwrap();s.connected=false;s.link_stale=false;s.battery=Default::default();s.anc=0;s.multipoint.clear();s.heart_rate=None;s.heart_rate_age_ms=-1;
         s.heart_rate_state=if self.hr_on.load(Ordering::Relaxed){"connecting"}else{"disabled"}.into();
+    }
+
+    /// Serialize microphone activation with CA decisions. A late speech event
+    /// must not start a duck immediately after the recording thread restored it.
+    fn observe_mic_active(&self, active: bool) -> bool {
+        let mut duck = self.conv_duck.lock().unwrap();
+        let changed = self.mic_on.swap(active, Ordering::Relaxed) != active;
+        if active && changed { duck.restore("microphone active"); }
+        changed
     }
 
     /// Queue one NDJSON event for every client (never blocks — each client's
@@ -760,13 +774,13 @@ fn set_mic(ctx: &Ctx, on: bool) {
         if let Err(e)=d.mic_mode(ctx.auto_mode.load(Ordering::Relaxed),on) { ctx.overlay(&format!("Microphone command failed: {e}")); }
         ctx.push_state(); return;
     }
-    let was = ctx.mic_on.swap(on, Ordering::Relaxed);
-    if on && !was {
+    let changed = ctx.observe_mic_active(on);
+    if on && changed {
         if let Some(drv) = ctx.driver_cell.lock().unwrap().clone() {
             let _ = drv.send(&aap::START_AUDIO);
         }
         ctx.overlay("Using the AirPods microphone");
-    } else if !on && was {
+    } else if !on && changed {
         // Deliberately NOT sending STOP_AUDIO — see the note below. Clearing
         // `mic_on` is enough: the receive loop stops decoding the 0x58 uplink and
         // the virtual mic goes silent, which is what "off" means to the user. The
@@ -1100,11 +1114,11 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
         }
         Command::SetFeature { feature, on } => {
             if !send_control(ctx,&aap::feature_command(feature,on)) {return;}
-            // Turning CA off mid-duck: no end event will arrive, so restore the
-            // pre-duck volume now instead of leaving it stuck low.
-            if feature == ipc::feature::CONVERSATIONAL_AWARENESS && !on {
-                ctx.conv_duck.lock().unwrap().restore();
-            }
+            // Update CA admission and restore under the same lock as speech
+            // events, so a delayed START cannot re-duck after an OFF command.
+            let mut duck = if feature == ipc::feature::CONVERSATIONAL_AWARENESS {
+                Some(ctx.conv_duck.lock().unwrap())
+            } else { None };
             // Optimistic: reflect the toggle immediately; the AirPods echo a
             // status which run_receiver uses to correct it if it differs.
             {
@@ -1116,17 +1130,21 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
                     _ => {}
                 }
             }
+            if !on {
+                if let Some(duck) = duck.as_mut() { duck.restore("feature disabled"); }
+            }
+            drop(duck);
             ctx.push_state();
         }
         Command::SetControl { id, value } => {
             send_control(ctx,&aap::control_command(id,value));
         }
         Command::StepVolume { delta } => {
-            volume::step(delta);
+            ctx.conv_duck.lock().unwrap().user_step(delta);
             ctx.sync_volume();
         }
         Command::SetVolume { percent } => {
-            volume::set(percent.min(100));
+            ctx.conv_duck.lock().unwrap().user_set(percent.min(100));
             ctx.sync_volume();
         }
         Command::ToggleMute => {
@@ -1598,7 +1616,7 @@ fn run_receiver(ctx: Ctx) {
                 ctx.push_state();break;
             }
             if let Some(h)=driver.host_status() {
-                ctx.mic_on.store(h.value["mic"]==true,Ordering::Relaxed);
+                ctx.observe_mic_active(h.value["mic"]==true);
                 if h.value["control_drops"].as_u64().unwrap_or(0)>0 {
                     ctx.state.lock().unwrap().transport_status="IF820 control queue lost packets; repair the connection".into();
                 }
@@ -1894,6 +1912,9 @@ fn run_receiver(ctx: Ctx) {
                             }
                         }
                         drop(s);
+                        if aap::parse_control_value(data, ipc::feature::CONVERSATIONAL_AWARENESS) == Some(0x02) {
+                            ctx.conv_duck.lock().unwrap().restore("feature disabled by peer");
+                        }
                         if changed {
                             ctx.push_state();
                         }
@@ -1904,10 +1925,16 @@ fn run_receiver(ctx: Ctx) {
                         // Don't duck while the hi-res mic is in use (you're on a
                         // call — you ARE talking, but the call audio shouldn't
                         // drop). Restore if a duck was already in progress.
+                        let mut duck = ctx.conv_duck.lock().unwrap();
+                        let enabled = ctx.state.lock().unwrap().conversational_awareness;
                         if ctx.mic_on.load(Ordering::Relaxed) {
-                            ctx.conv_duck.lock().unwrap().restore();
+                            duck.restore("microphone active");
+                            log(&format!("CA: status={status} ignored while microphone active"));
+                        } else if !enabled {
+                            duck.restore("feature disabled");
+                            log(&format!("CA: status={status} ignored while feature disabled"));
                         } else {
-                            ctx.conv_duck.lock().unwrap().on_status(status);
+                            duck.on_status(status);
                         }
                     }
                     if let Some((model, firmware, serial)) = aap::parse_metadata(data) {
@@ -2229,6 +2256,7 @@ fn run_receiver(ctx: Ctx) {
 /// Auto-activate: enable the hi-res stream when an app records from the virtual
 /// mic, disable it (debounced) when it stops, and restore A2DP stereo.
 fn poll_mic(ctx: Ctx) {
+    volume::init(); // Mic activation may restore a pending CA volume duck.
     const MIC_IDLE_STOP_POLLS: u32 = 20; // 20 × 500 ms = 10 s (bridges VAD/probe gaps)
     let mut prev = ctx.pipe.status();
     let mut idle = 0u32;
@@ -2238,7 +2266,7 @@ fn poll_mic(ctx: Ctx) {
         let host=ctx.driver_cell.lock().unwrap().as_ref().and_then(|d|d.host_status());
         if let Some(h)=host {
             let active=h.value["mic"]==true && h.received.elapsed()<Duration::from_secs(5);
-            if ctx.mic_on.swap(active,Ordering::Relaxed)!=active {ctx.push_state();}
+            if ctx.observe_mic_active(active) {ctx.push_state();}
             continue;
         }
         if driver::prefer_if820() {ctx.mic_on.store(false,Ordering::Relaxed);continue;}
@@ -2255,7 +2283,7 @@ fn poll_mic(ctx: Ctx) {
             idle = 0;
             if !on {
                 on = true;
-                ctx.mic_on.store(true, Ordering::Relaxed);
+                ctx.observe_mic_active(true);
                 if let Some(drv) = ctx.driver_cell.lock().unwrap().clone() {
                     let _ = drv.send(&aap::START_AUDIO);
                 }

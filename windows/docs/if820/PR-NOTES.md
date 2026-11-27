@@ -16,6 +16,8 @@ Boot enabled and Windows' built-in USB audio/serial drivers.
   stopped sensor feed and prevents media sends after a rejected audio START.
 - Removes the extra Bluetooth startup volume reduction while retaining Windows
   USB volume/mute and reporting confirmed remote volume for diagnostics.
+- Preserves manual volume changes during Conversation Awareness and clears
+  pending reductions on microphone activation, feature-off and disconnect.
 - Retains standalone IF820 and earlier Pico source, build dependencies, tests,
   recovery source and licenses under `windows/if820` and `windows/pico2w`.
 - Adds a per-user installer that backs up replaced files, preserves data and
