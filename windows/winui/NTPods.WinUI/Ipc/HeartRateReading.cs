@@ -5,6 +5,11 @@ public static class HeartRateReading
 {
     public const long MaximumAgeMs = 5000;
 
+    // Monitoring intent survives a temporary disconnect. Connection state still
+    // controls reading visibility, without showing a false OFF switch.
+    public static bool MonitoringEnabled(Snapshot snapshot, bool current) =>
+        snapshot.HeartRateEnabled ?? (snapshot.Connected && current);
+
     public static ushort? FreshBpm(Snapshot snapshot, long elapsedMs)
     {
         if (!snapshot.Connected || snapshot.HeartRateEnabled == false ||

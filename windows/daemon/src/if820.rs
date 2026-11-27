@@ -153,11 +153,21 @@ impl Session {
         let read = shared.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(output);
+            let mut last_status = String::new();
             loop {
                 let Ok(Some(line))=read_bounded_line(&mut reader) else {break;};
                 let Ok(line) = std::str::from_utf8(&line) else { continue; };
                 let Some(json) = line.strip_prefix("@NTPODS ") else { continue; };
                 let Ok(v) = serde_json::from_str::<Value>(json) else { continue; };
+                if v["event"] == "status" {
+                    // Record transport transitions only: no addresses, sensor
+                    // values, raw packets or audio enter this diagnostic line.
+                    let status = format!("IF820: radio={} connected={} aacp={} usb_playback={} bt_streaming={} mic={} usb_audio={} control_drops={}",
+                        v["hci_ready"], v["connected"], v["aacp"], v["playback"], v["bt_streaming"], v["mic"], v["audio_bridge"], v["control_drops"]);
+                    if status != last_status { crate::log(&status); last_status = status; }
+                } else if v["event"] == "error" {
+                    crate::log(&format!("IF820 companion error: {}", v["error"].as_str().unwrap_or("unspecified")));
+                }
                 if !route_event(&read,v,&aacp_tx,&att_tx,&ack_tx){break;}
             }
             read.alive.store(false, Ordering::Relaxed);

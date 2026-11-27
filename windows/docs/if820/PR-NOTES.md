@@ -12,6 +12,8 @@ Boot enabled and Windows' built-in USB audio/serial drivers.
   raw AACP/ATT bridge, and cooperative ownership with the standalone companion.
 - Handles battery/device metadata, microphone control, fresh/stale heart-rate
   display, history flush on shutdown and a single main-app instance.
+- Preserves monitoring intent across reconnects, recovers boundedly from a
+  stopped sensor feed and prevents media sends after a rejected audio START.
 - Retains standalone IF820 and earlier Pico source, build dependencies, tests,
   recovery source and licenses under `windows/if820` and `windows/pico2w`.
 - Adds a per-user installer that backs up replaced files, preserves data and

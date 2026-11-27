@@ -18,6 +18,7 @@ mod eld;
 mod gatt;
 mod hearing;
 mod hr;
+mod hr_lifecycle;
 mod hrdb;
 mod le;
 mod media;
@@ -160,9 +161,9 @@ struct Ctx {
     /// keeps the stream open, so a reading can land whenever the sensor produces
     /// one (it may take real sustained activity). Cleared before each attempt.
     hr_stream_live: Arc<AtomicBool>,
-    /// True while an HR retry thread is live. A one-thread guard so rapid on/off
-    /// never stacks two retry campaigns over the one driver.
-    hr_retrying: Arc<AtomicBool>,
+    /// Generation-aware single-worker gate; reconnect requests survive an old
+    /// campaign unwinding, without overlapping commands on two sessions.
+    hr_retry: Arc<Mutex<hr_lifecycle::RetryGate>>,
     hr_commands: Arc<Mutex<()>>,
     /// The user accepted the "connect?" prompt — the session may start.
     connect_requested: Arc<AtomicBool>,
@@ -208,6 +209,10 @@ impl Ctx {
     fn mac(&self) -> u64 { self.mac.load(Ordering::Relaxed) }
     fn clear_link(&self) {
         self.mic_on.store(false,Ordering::Relaxed);
+        let mut retry = self.hr_retry.lock().unwrap();
+        retry.cancel();
+        self.hr_got_sample.store(false,Ordering::Relaxed);
+        self.hr_stream_live.store(false,Ordering::Relaxed);
         let mut s=self.state.lock().unwrap();s.connected=false;s.link_stale=false;s.battery=Default::default();s.anc=0;s.multipoint.clear();s.heart_rate=None;s.heart_rate_age_ms=-1;
         s.heart_rate_state=if self.hr_on.load(Ordering::Relaxed){"connecting"}else{"disabled"}.into();
     }
@@ -837,55 +842,109 @@ enum HrOutcome {
 /// exit. The decoder itself is driven in `run_receiver` off `hr_on`.
 fn set_heart_rate(ctx: &Ctx, on: bool) {
     let _gate=ctx.hr_commands.lock().unwrap();
-    { let mut s=ctx.state.lock().unwrap(); s.heart_rate_enabled=on; s.heart_rate_state=if on {"warming_up"} else {"disabled"}.into(); s.heart_rate_age_ms=-1; if !on {s.heart_rate=None;} }
     let was = ctx.hr_on.swap(on, Ordering::Relaxed);
-    let has_driver = ctx.driver_cell.lock().unwrap().is_some();
+    if !on { ctx.hr_retry.lock().unwrap().cancel(); }
+    let ready = hr_ready_driver(ctx).is_some();
+    let fresh = {
+        let s = ctx.state.lock().unwrap();
+        s.connected && s.heart_rate.is_some() && s.heart_rate_state == "streaming"
+            && (0..5000).contains(&s.heart_rate_age_ms)
+    };
+    let retry = on && ready && (!was || (!fresh && !ctx.hr_retry.lock().unwrap().worker_active()));
+    {
+        let mut s = ctx.state.lock().unwrap();
+        s.heart_rate_enabled = on;
+        if !on || !ready || retry {
+            s.heart_rate = None;
+            s.heart_rate_age_ms = -1;
+            s.heart_rate_state = if !on { "disabled" } else if ready && s.connected { "warming_up" } else { "connecting" }.into();
+        }
+    }
     log(&format!(
         "HR: set on={on} was={was} driver={}",
-        if has_driver { "connected" } else { "NONE(no session yet)" }
+        if ready { "connected" } else { "not ready" }
     ));
-    if on && !was {
+    if retry {
         spawn_hr_retry(ctx);
-        ctx.overlay("Heart rate monitoring on");
-    } else if !on && was {
-        if let Some(drv) = ctx.driver_cell.lock().unwrap().clone() {
+    }
+    if on && !was { ctx.overlay("Heart rate monitoring on"); }
+    if !on {
+        if was {
+          if let Some(drv) = hr_ready_driver(ctx) {
             // Stop = interval 0 on both services (matching the start).
-            let s = next_hr_seq() as u8;
-            let _ = drv.send(&aap::hr_stream(s, aap::STREAM_HEART_RATE, 0));
-            let _ = drv.send(&aap::hr_stream(s.wrapping_add(1), aap::STREAM_HEART_RATE_LEGACY, 0));
+            let _ = drv.send(&aap::hr_stream(next_hr_seq() as u8, aap::STREAM_HEART_RATE, 0));
+            let _ = drv.send(&aap::hr_stream(next_hr_seq() as u8, aap::STREAM_HEART_RATE_LEGACY, 0));
             let _ = drv.send(&aap::feature_command(0x30,false));
+          }
+          ctx.hr_db.end_session();
+          ctx.overlay("Heart rate monitoring off");
         }
-        ctx.state.lock().unwrap().heart_rate = None;
-        ctx.hr_db.end_session();
-        ctx.overlay("Heart rate monitoring off");
-        // Any running retry thread observes hr_on=false on its next poll and exits.
     }
     ctx.push_state();
 }
 
+fn hr_ready_driver(ctx: &Ctx) -> Option<driver::Driver> {
+    if !ctx.state.lock().unwrap().connected { return None; }
+    ctx.driver_cell.lock().unwrap().clone().filter(hr_transport_ready)
+}
+
+fn hr_transport_ready(driver: &driver::Driver) -> bool {
+    // The original kernel backend reports transient zero during healthy audio;
+    // IF820's status specifically means its AACP initialization has completed.
+    !driver.is_if820() || matches!(driver.status(), Ok(2))
+}
+
+fn hr_attempt_current(ctx: &Ctx, generation: u64) -> bool {
+    ctx.hr_on.load(Ordering::Relaxed) && ctx.hr_retry.lock().unwrap().is_current(generation)
+}
+
+fn hr_set_phase(ctx: &Ctx, generation: u64, phase: &str) -> bool {
+    {
+        let retry = ctx.hr_retry.lock().unwrap();
+        if !ctx.hr_on.load(Ordering::Relaxed) || !retry.is_current(generation) { return false; }
+        let mut s = ctx.state.lock().unwrap();
+        s.heart_rate = None;
+        s.heart_rate_age_ms = -1;
+        s.heart_rate_state = phase.into();
+    }
+    ctx.push_state();
+    true
+}
+
+fn hr_attempt_ready(ctx: &Ctx, driver: &driver::Driver, generation: u64) -> bool {
+    if !hr_attempt_current(ctx, generation) { return false; }
+    if !hr_transport_ready(driver) {
+        hr_set_phase(ctx, generation, "connecting");
+        return false;
+    }
+    true
+}
+
 /// Start the HR retry campaign on its own thread — so the ~1 s of init sleeps and
 /// the up-to-8 s sample waits never block the command reader or the recv loop.
-/// Guarded by `hr_retrying` so two campaigns can't run over the one driver.
+/// A generation-aware gate preserves a new request while an old worker exits.
 fn spawn_hr_retry(ctx: &Ctx) {
-    // One-thread guard: bail if a campaign is already live.
-    if ctx.hr_retrying.swap(true, Ordering::SeqCst) {
-        return;
-    }
+    if !ctx.hr_on.load(Ordering::Relaxed) || hr_ready_driver(ctx).is_none() { return; }
+    let spawn = {
+        let mut retry = ctx.hr_retry.lock().unwrap();
+        let mut s = ctx.state.lock().unwrap();
+        // Recheck under the same locks as cancellation/disconnect so a late
+        // watchdog request cannot undo a just-completed OFF or reconnect.
+        if !ctx.hr_on.load(Ordering::Relaxed) || !s.connected { return; }
+        let spawn = retry.request();
+        s.heart_rate = None;
+        s.heart_rate_age_ms = -1;
+        s.heart_rate_state = "warming_up".into();
+        spawn
+    };
+    if !spawn { return; }
     let ctx = ctx.clone();
     thread::spawn(move || {
-        // Loop only to cover a rapid off→on that lost its spawn to the guard: a
-        // campaign that Stopped (user off) re-runs iff hr_on is true again.
         loop {
-            match hr_retry_campaign(&ctx) {
-                HrOutcome::Live | HrOutcome::GiveUp => break,
-                HrOutcome::Stopped => {
-                    if !ctx.hr_on.load(Ordering::Relaxed) {
-                        break;
-                    }
-                }
-            }
+            let generation = ctx.hr_retry.lock().unwrap().next_generation();
+            let Some(generation) = generation else { break; };
+            let _ = hr_retry_campaign(&ctx, generation);
         }
-        ctx.hr_retrying.store(false, Ordering::SeqCst);
     });
 }
 
@@ -898,15 +957,20 @@ fn spawn_hr_retry(ctx: &Ctx) {
 /// HR_MAX_ATTEMPTS, then give up — we never rebuild/reconnect the L2CAP channel,
 /// because the audio + mic links ride it and must not be collapsed for an optional
 /// feature. Runs until a reading lands, the user turns HR off, or the attempts are spent.
-fn hr_retry_campaign(ctx: &Ctx) -> HrOutcome {
+fn hr_retry_campaign(ctx: &Ctx, generation: u64) -> HrOutcome {
     let mut attempt: u32 = 0;
-    while ctx.hr_on.load(Ordering::Relaxed) {
-        ctx.hr_got_sample.store(false, Ordering::Relaxed);
-        ctx.hr_stream_live.store(false, Ordering::Relaxed);
+    while hr_attempt_current(ctx, generation) {
+        {
+            let retry = ctx.hr_retry.lock().unwrap();
+            if !ctx.hr_on.load(Ordering::Relaxed) || !retry.is_current(generation) { return HrOutcome::Stopped; }
+            ctx.hr_got_sample.store(false, Ordering::Relaxed);
+            ctx.hr_stream_live.store(false, Ordering::Relaxed);
+        }
         let drv = match ctx.driver_cell.lock().unwrap().clone() {
             Some(d) => d,
             None => {
                 log("HR: no driver — retry aborted (re-arms on reconnect)");
+                hr_set_phase(ctx, generation, "connecting");
                 return HrOutcome::GiveUp;
             }
         };
@@ -922,11 +986,11 @@ fn hr_retry_campaign(ctx: &Ctx) -> HrOutcome {
             (&aap::HR_CAPABILITIES_SERVICE_4, 220),
         ];
         for (pkt, delay) in init {
-            if !ctx.hr_on.load(Ordering::Relaxed) {
+            if !hr_attempt_current(ctx, generation) {
                 return HrOutcome::Stopped;
             }
-            if drv.is_if820() && drv.status().is_err() {return HrOutcome::GiveUp;}
-            if !hr_send(ctx,&drv,pkt) {return if ctx.hr_on.load(Ordering::Relaxed){HrOutcome::GiveUp}else{HrOutcome::Stopped};}
+            if !hr_attempt_ready(ctx, &drv, generation) {return HrOutcome::GiveUp;}
+            if !hr_send(ctx,&drv,generation,pkt) {return HrOutcome::GiveUp;}
             thread::sleep(Duration::from_millis(delay));
         }
         // Enable + start, faithfully reproducing the working Android sequence
@@ -934,29 +998,28 @@ fn hr_retry_campaign(ctx: &Ctx) -> HrOutcome {
         // then start the 1 Hz heart-rate stream (service 19). The earlier
         // `request_all_descriptors` guess is dropped (Android doesn't send it and it
         // never helped); the 0x10 DEVMOTION6 stream is unrelated to HR and dropped.
-        if !hr_send(ctx,&drv,&aap::HR_ENABLE) {return if ctx.hr_on.load(Ordering::Relaxed){HrOutcome::GiveUp}else{HrOutcome::Stopped};}
+        if !hr_send(ctx,&drv,generation,&aap::HR_ENABLE) {return HrOutcome::GiveUp;}
         thread::sleep(Duration::from_millis(HR_START_COMMAND_DELAY_MS));
         // The HR "set interval" service differs by firmware (8*: 19; 9*: 84) and
         // thibaup saw it vary — so set the 1 Hz interval on BOTH 84 and 19; the buds
         // ignore the wrong one, and the decoder catches the reports on 19/20/84.
-        let s = next_hr_seq() as u8;
-        if !hr_send(ctx,&drv,&aap::hr_stream(s, aap::STREAM_HEART_RATE, aap::PERIOD_HEART_RATE_US)) {return if ctx.hr_on.load(Ordering::Relaxed){HrOutcome::GiveUp}else{HrOutcome::Stopped};}
+        if !hr_send(ctx,&drv,generation,&aap::hr_stream(next_hr_seq() as u8, aap::STREAM_HEART_RATE, aap::PERIOD_HEART_RATE_US)) {return HrOutcome::GiveUp;}
         thread::sleep(Duration::from_millis(120));
-        if !hr_send(ctx,&drv,&aap::hr_stream(
-            s.wrapping_add(1),
+        if !hr_send(ctx,&drv,generation,&aap::hr_stream(
+            next_hr_seq() as u8,
             aap::STREAM_HEART_RATE_LEGACY,
             aap::PERIOD_HEART_RATE_US,
-        )) {return if ctx.hr_on.load(Ordering::Relaxed){HrOutcome::GiveUp}else{HrOutcome::Stopped};}
+        )) {return HrOutcome::GiveUp;}
 
         // Wait up to FIRST_SAMPLE_TIMEOUT for a REAL decoded reading. ACKs / a
         // live-but-empty stream are ignored on purpose — they are exactly the state
         // we are trying to get past.
         let wait_until = Instant::now() + Duration::from_millis(HR_FIRST_SAMPLE_TIMEOUT_MS);
         while Instant::now() < wait_until {
-            if drv.is_if820() && drv.status().is_err() {return HrOutcome::GiveUp;}
-            if !ctx.hr_on.load(Ordering::Relaxed) {
+            if !hr_attempt_current(ctx, generation) {
                 return HrOutcome::Stopped;
             }
+            if !hr_attempt_ready(ctx, &drv, generation) {return HrOutcome::GiveUp;}
             if ctx.hr_got_sample.load(Ordering::Relaxed) {
                 log("HR: stream live (reading decoded) — retries done");
                 return HrOutcome::Live;
@@ -976,14 +1039,12 @@ fn hr_retry_campaign(ctx: &Ctx) -> HrOutcome {
         if attempt >= HR_MAX_ATTEMPTS {
             log("HR: no reading after the enable retries (ACKs only) — giving up; \
                  toggle HR off/on to retry");
-            ctx.overlay("Heart rate unavailable");
-            {let mut s=ctx.state.lock().unwrap();s.heart_rate=None;s.heart_rate_state="unavailable".into();s.heart_rate_age_ms=-1;}
-            ctx.push_state();
+            if hr_set_phase(ctx, generation, "unavailable") { ctx.overlay("Heart rate unavailable"); }
             return HrOutcome::GiveUp;
         }
         let backoff = HR_RETRY_BACKOFF_MS[(attempt as usize - 1).min(HR_RETRY_BACKOFF_MS.len() - 1)];
         let nap_until = Instant::now() + Duration::from_millis(backoff);
-        while Instant::now() < nap_until && ctx.hr_on.load(Ordering::Relaxed) {
+        while Instant::now() < nap_until && hr_attempt_current(ctx, generation) {
             thread::sleep(Duration::from_millis(100));
         }
     }
@@ -995,9 +1056,17 @@ fn send_control(ctx: &Ctx, data: &[u8]) -> bool {
     let result=driver.ok_or_else(||std::io::Error::new(std::io::ErrorKind::NotConnected,"AirPods controls are not connected")).and_then(|d|d.send(data));
     if let Err(e)=result {log(&format!("control command failed: {e}"));ctx.overlay(&format!("Control command failed: {e}"));false} else {true}
 }
-fn hr_send(ctx:&Ctx,driver:&driver::Driver,data:&[u8])->bool {
+fn hr_send(ctx:&Ctx,driver:&driver::Driver,generation:u64,data:&[u8])->bool {
     let _gate=ctx.hr_commands.lock().unwrap();
-    ctx.hr_on.load(Ordering::Relaxed) && driver.send(data).is_ok()
+    if !hr_attempt_ready(ctx, driver, generation) { return false; }
+    match driver.send(data) {
+        Ok(()) => true,
+        Err(error) => {
+            log(&format!("HR: command send failed: {error}"));
+            hr_set_phase(ctx, generation, if hr_transport_ready(driver) {"error"} else {"connecting"});
+            false
+        }
+    }
 }
 fn apply_command(ctx: &Ctx, cmd: Command) {
     log(&format!("cmd received: {cmd:?}"));
@@ -1349,7 +1418,7 @@ fn run_receiver(ctx: Ctx) {
             }
             Err(e) => {
                 log(&format!("run_receiver: transport open failed: {e}"));
-                ctx.state.lock().unwrap().connected = false;
+                ctx.clear_link();
                 ctx.state.lock().unwrap().transport_status=e.to_string();
                 *ctx.driver_cell.lock().unwrap() = None;
                 ctx.push_state();
@@ -1381,7 +1450,7 @@ fn run_receiver(ctx: Ctx) {
         log(&format!("run_receiver: connect({mac:#x}) = {connected}"));
         if !connected {
             driver.close_if820();
-            ctx.state.lock().unwrap().connected = false;
+            ctx.clear_link();
             ctx.state.lock().unwrap().transport_status="Waiting for AirPods connection".into();
             *ctx.driver_cell.lock().unwrap()=None;
             ctx.push_state();
@@ -1442,8 +1511,6 @@ fn run_receiver(ctx: Ctx) {
         // Re-arm the HR stream if the user had it on before the (re)connect —
         // through the same retry path (the stream rarely starts first try).
         if ctx.hr_on.load(Ordering::Relaxed) {
-            let until=Instant::now()+Duration::from_secs(2);
-            while ctx.hr_retrying.load(Ordering::Relaxed) && Instant::now()<until {thread::sleep(Duration::from_millis(50));}
             spawn_hr_retry(&ctx);
         }
         // Re-arm the hi-res mic uplink if it was engaged before the drop. The AirPods
@@ -1513,7 +1580,7 @@ fn run_receiver(ctx: Ctx) {
         // ears) and on a real disconnect (cased / on the phone) — status alone
         // can't tell them apart, so data flow is the tie-breaker.
         let mut last_data = Instant::now();
-        let mut last_hr_sample: Option<Instant>=None;
+        let mut hr_readings = hr_lifecycle::ReadingWatchdog::default();
         // Rate-limit the in-place mic-uplink re-arm (see the stall handler below).
         let mut last_mic_rearm = Instant::now();
         // ATT (PSM 0x001F) hearing-aid server diagnostics, polled from the driver
@@ -1521,10 +1588,12 @@ fn run_receiver(ctx: Ctx) {
         let mut att_poll = Instant::now();
         let mut last_att: (i32, u32, u32, i32, u32) = (0, 0, 0, 0, 0);
         loop {
+            let hr_generation = ctx.hr_retry.lock().unwrap().generation();
+            if hr_readings.synchronize(hr_generation) { hr_decoder.reset(); }
             if driver.should_switch() {
                 driver.close_if820();
                 ctx.hr_db.end_session();
-                { let mut s=ctx.state.lock().unwrap();s.connected=false;s.heart_rate=None;s.heart_rate_age_ms=-1;s.battery=Default::default();s.anc=0; }
+                ctx.clear_link();
                 *ctx.driver_cell.lock().unwrap()=None;
                 ctx.push_state();break;
             }
@@ -1610,26 +1679,24 @@ fn run_receiver(ctx: Ctx) {
                         }
                         let samples = hr_decoder.feed(data);
                         hr_samples += samples.len() as u32;
-                        if !samples.is_empty() {
-                            // Rendezvous with the retry thread: the stream is live.
-                            ctx.hr_got_sample.store(true, Ordering::Relaxed);
-                        }
-                        for sample in &samples {
-                            ctx.hr_db.sample(ctx.mac(), *sample);
-                        }
-                        if let Some(bpm) = samples.into_iter().last().map(|s| s.bpm) {
-                            last_hr_sample=Some(Instant::now());
-                            let changed = {
+                        let mut changed = false;
+                        {
+                            // A toggle or reconnect invalidates packets decoded by
+                            // the preceding generation before history/state updates.
+                            let retry = ctx.hr_retry.lock().unwrap();
+                            if ctx.hr_on.load(Ordering::Relaxed) && retry.is_current(hr_generation) {
+                              for sample in &samples { ctx.hr_db.sample(ctx.mac(), *sample); }
+                              if let Some(bpm) = samples.last().map(|s| s.bpm) {
+                                ctx.hr_got_sample.store(true, Ordering::Relaxed);
+                                hr_readings.sample(Instant::now());
                                 let mut s = ctx.state.lock().unwrap();
-                                let c = s.heart_rate != Some(bpm);
+                                changed = s.heart_rate != Some(bpm) || s.heart_rate_state != "streaming";
                                 s.heart_rate = Some(bpm);
                                 s.heart_rate_state="streaming".into();s.heart_rate_age_ms=0;
-                                c
-                            };
-                            if changed {
-                                ctx.push_state();
+                              }
                             }
                         }
+                        if changed { ctx.push_state(); }
                         if hr_last_log.elapsed() >= Duration::from_secs(3) {
                             log(&format!(
                                 "HR diag: bytes={hr_bytes} prefix={hr_frames} type14={hr_type14} type19={hr_type19} bpm_samples={hr_samples}"
@@ -1908,11 +1975,19 @@ fn run_receiver(ctx: Ctx) {
                 let nap = if ctx.mic_on.load(Ordering::Relaxed) { 4 } else { 150 };
                 thread::sleep(Duration::from_millis(nap));
             }
-            if !ctx.hr_on.load(Ordering::Relaxed) {last_hr_sample=None;}
-            if let Some(t)=last_hr_sample {
+            if hr_readings.synchronize(ctx.hr_retry.lock().unwrap().generation()) { hr_decoder.reset(); }
+            if let Some(age)=hr_readings.age(Instant::now()) {
                 let mut s=ctx.state.lock().unwrap();
-                s.heart_rate_age_ms=t.elapsed().as_millis().min(i64::MAX as u128) as i64;
-                if t.elapsed()>=Duration::from_secs(5) {s.heart_rate=None;s.heart_rate_state=if ctx.hr_on.load(Ordering::Relaxed){"warming_up"}else{"disabled"}.into();}
+                s.heart_rate_age_ms=age.as_millis().min(i64::MAX as u128) as i64;
+                if age>=hr_lifecycle::STALE_AFTER {
+                    s.heart_rate=None;
+                    // Do not overwrite an exhausted campaign's unavailable/error.
+                    if s.heart_rate_state=="streaming" { s.heart_rate_state="warming_up".into(); }
+                }
+            }
+            if ctx.hr_on.load(Ordering::Relaxed) && hr_readings.take_recovery(Instant::now()) {
+                log("HR: live readings stopped for 12s; retrying sensor activation on the existing link");
+                spawn_hr_retry(&ctx);
             }
             // Hi-res mic stall handling. Linux PR #655 re-armed the uplink (STOP→START)
             // on a stall, but on a weak RF link that churn tips the L2CAP link into a
@@ -1991,12 +2066,18 @@ fn run_receiver(ctx: Ctx) {
             if last_status.elapsed() >= Duration::from_secs(1) {
                 last_status = Instant::now();
                 let st = driver.status();
+                let awaiting_hr = ctx.state.lock().unwrap().heart_rate_state=="connecting";
+                let hr_worker_idle = !ctx.hr_retry.lock().unwrap().worker_active();
+                if matches!(st,Ok(2)) && ctx.hr_on.load(Ordering::Relaxed)
+                    && awaiting_hr && hr_worker_idle {
+                    spawn_hr_retry(&ctx);
+                }
                 if driver.is_if820() {
                     if !matches!(st,Ok(2)) { status_fails+=1; } else {status_fails=0;}
                     if status_fails>=3 {
                         driver.close_if820();
                         ctx.hr_db.end_session();
-                        {let mut s=ctx.state.lock().unwrap();s.connected=false;s.heart_rate=None;s.heart_rate_age_ms=-1;s.battery=Default::default();s.anc=0;}
+                        ctx.clear_link();
                         *ctx.driver_cell.lock().unwrap()=None;
                         ctx.push_state();break;
                     }
@@ -2110,11 +2191,7 @@ fn run_receiver(ctx: Ctx) {
                         ));
                         ctx.overlay("Disconnected");
                         ctx.hr_db.end_session();
-                        {
-                            let mut s = ctx.state.lock().unwrap();
-                            s.connected = false;
-                            s.heart_rate = None; // stale once the link is gone
-                        }
+                        ctx.clear_link();
                         *ctx.driver_cell.lock().unwrap() = None;
                         hr_decoder.reset(); // drop HR carry across the reconnect
                         last_anc = 0;
@@ -2250,7 +2327,7 @@ fn main() {
         hr_on: Arc::new(AtomicBool::new(false)),
         hr_got_sample: Arc::new(AtomicBool::new(false)),
         hr_stream_live: Arc::new(AtomicBool::new(false)),
-        hr_retrying: Arc::new(AtomicBool::new(false)),
+        hr_retry: Arc::new(Mutex::new(hr_lifecycle::RetryGate::default())),
         hr_commands: Arc::new(Mutex::new(())),
         connect_requested: Arc::new(AtomicBool::new(false)),
         wants_reconnect: Arc::new(AtomicBool::new(false)),

@@ -65,8 +65,7 @@ public sealed partial class HeartRateCard : UserControl
         {
             _snapshot = s;
             _receivedAt = Stopwatch.GetTimestamp();
-            if (s.HeartRateEnabled is bool enabled) HeartRateSwitch.IsOn = enabled;
-            if (!s.Connected) HeartRateSwitch.IsOn = false;
+            HeartRateSwitch.IsOn = HeartRateReading.MonitoringEnabled(s, HeartRateSwitch.IsOn);
             RefreshReading();
             if (HeartRateSwitch.IsOn || _latestBpm.HasValue)
                 _sampler.Start();

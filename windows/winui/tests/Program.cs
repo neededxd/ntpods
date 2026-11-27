@@ -23,9 +23,14 @@ Require(HeartRateReading.FreshBpm(snapshot, 4751) is null, "Quiet pipe kept stal
 Require(HeartRateReading.FreshBpm(snapshot, long.MaxValue) is null, "Elapsed-time overflow kept stale BPM.");
 snapshot.Connected = false;
 Require(HeartRateReading.FreshBpm(snapshot, 0) is null, "Disconnect retained BPM.");
+Require(HeartRateReading.MonitoringEnabled(snapshot, false),
+    "Temporary disconnect falsely turned the monitoring switch off.");
 snapshot.Connected = true;
+Require(HeartRateReading.MonitoringEnabled(snapshot, true),
+    "Reconnect lost the existing monitoring intent.");
 snapshot.HeartRateEnabled = false;
 Require(HeartRateReading.FreshBpm(snapshot, 0) is null, "Disabled sensor retained BPM.");
+Require(!HeartRateReading.MonitoringEnabled(snapshot, true), "Explicit stop did not turn the switch off.");
 snapshot.HeartRateEnabled = true;
 foreach (var state in new[] { "warming_up", "connecting", "unavailable", "error", "disabled", "" })
 {
@@ -45,6 +50,7 @@ foreach (ushort bad in new ushort[] { 0, 29, 221, ushort.MaxValue })
 }
 var legacy = ((DaemonEvent.State)Wire.ParseEvent("""{"event":"state","connected":true,"heart_rate":82}""")!).Snapshot;
 Require(legacy.HeartRateEnabled is null && legacy.ConnectionTransport == "windows", "Legacy defaults changed.");
+Require(HeartRateReading.MonitoringEnabled(legacy, true), "Legacy connected switch state was lost.");
 Require(HeartRateReading.FreshBpm(legacy, 4999) == 82 && HeartRateReading.FreshBpm(legacy, 5001) is null,
     "Legacy compatibility lost bounded freshness.");
 Require(ConnectionPreferences.Normalize("if820") == "if820" && ConnectionPreferences.Normalize("windows") == "windows",

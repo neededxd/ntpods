@@ -52,6 +52,7 @@
 #include "btstack_hci.h"
 #include "btstack_aacp.h"
 #include "../att_bridge.h"
+#include "../stream_recovery.h"
 #include "classic/device_id_server.h"
 
 #include "../pico_w_led.h"
@@ -507,21 +508,31 @@ static uint16_t aaceld_frame_sequence = 1;  // used by Core 1 only
 bool finish_setup_aac = false;
 bool allow_switch_slot = true;
 
-// --- Suspend recovery: restart stream if suspend response never arrives ---
+// Only our own congestion recovery may resume a suspended stream.
 static btstack_timer_source_t suspend_recovery_timer;
-static bool suspend_recovery_pending = false;
+static stream_recovery_t stream_recovery;
 #define SUSPEND_RECOVERY_TIMEOUT_MS 3000
 
 static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context);
 
+static bool media_endpoint_is_streaming(const a2dp_media_sending_context_t *context) {
+    avdtp_stream_endpoint_t *endpoint = avdtp_get_stream_endpoint_for_seid(context->local_seid);
+    return endpoint != NULL && endpoint == sc.local_stream_endpoint &&
+        endpoint->connection != NULL && endpoint->connection->avdtp_cid == context->avdtp_cid &&
+        endpoint->l2cap_media_cid != 0 && endpoint->state == AVDTP_STREAM_ENDPOINT_STREAMING;
+}
+
+static bool media_event_is_current(uint16_t avdtp_cid, uint8_t local_seid) {
+    return avdtp_cid == media_tracker.avdtp_cid && local_seid == media_tracker.local_seid;
+}
+
 static void suspend_recovery_handler(btstack_timer_source_t *timer) {
     (void)timer;
-    if (!suspend_recovery_pending) return;
-    suspend_recovery_pending = false;
-
-    printf("Suspend recovery: no response after %d ms, restarting stream\n", SUSPEND_RECOVERY_TIMEOUT_MS);
-    // Try to start the stream directly (skip suspend since it timed out)
-    avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+    if (!stream_recovery.suspend_pending) return;
+    stream_recovery_reset(&stream_recovery);
+    // A missing response is not permission to resume: the peer may have switched
+    // to another source. A later accepted START or reconnect can resume audio.
+    printf("Suspend recovery timed out after %d ms; waiting for stream start\n", SUSPEND_RECOVERY_TIMEOUT_MS);
 }
 
 void audio_slot_queue_init(void) {
@@ -771,7 +782,7 @@ void core1_aaceld_encoder_loop(void) {
 }
 
 bool check_is_streaming(){
-    return is_streaming;
+    return is_streaming && stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(&media_tracker));
 }
 
 void set_usb_streaming(bool flag){
@@ -968,6 +979,10 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
 
     adtvp_media_codec_capabilities_t local_cap;
     a2dp_media_sending_context_t * context = (a2dp_media_sending_context_t *) btstack_run_loop_get_timer_context(timer);
+    if (!stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(context))) {
+        a2dp_demo_timer_pause(context);
+        return;
+    }
     btstack_run_loop_set_timer(&context->audio_timer, audio_timer_interval);
     btstack_run_loop_add_timer(&context->audio_timer);
     uint32_t now = btstack_run_loop_get_time_ms();
@@ -1060,12 +1075,11 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
                     fail_count = 0;
 
                     if (suspend_status != ERROR_CODE_SUCCESS) {
-                        // Suspend failed immediately — restart timer directly
-                        printf("Suspend failed (status %d), restarting timer\n", suspend_status);
-                        a2dp_demo_timer_start(context);
+                        // Do not restart media without an accepted START.
+                        printf("Suspend failed (status %d); waiting for stream start\n", suspend_status);
                     } else {
                         // Arm recovery timer in case suspend response never arrives
-                        suspend_recovery_pending = true;
+                        stream_recovery_begin(&stream_recovery);
                         btstack_run_loop_remove_timer(&suspend_recovery_timer);
                         btstack_run_loop_set_timer_handler(&suspend_recovery_timer, suspend_recovery_handler);
                         btstack_run_loop_set_timer(&suspend_recovery_timer, SUSPEND_RECOVERY_TIMEOUT_MS);
@@ -1144,6 +1158,7 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
 
 
 static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
+    if (!stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(context))) return;
 
     // AAC-ELD: max 986 bytes per RTP payload (Apple negotiated limit)
     // AAC-LC/SBC/LDAC: 656 bytes
@@ -1155,6 +1170,7 @@ static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
     context->codec_storage_count = 0;
     context->codec_ready_to_send = 0;
     context->streaming = 1;
+    is_streaming = true;
     btstack_run_loop_remove_timer(&context->audio_timer);
     btstack_run_loop_set_timer_handler(&context->audio_timer, avdtp_audio_timeout_handler);
     btstack_run_loop_set_timer_context(&context->audio_timer, context);
@@ -1164,23 +1180,19 @@ static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
 
 static void a2dp_demo_timer_stop(a2dp_media_sending_context_t * context){
     core1_encoder_active = false;  // stop Core 1 encoder
-    suspend_recovery_pending = false;
-    btstack_run_loop_remove_timer(&suspend_recovery_timer);
-    context->time_audio_data_sent = 0;
-    context->acc_num_missed_samples = 0;
-    context->samples_ready = 0;
-    context->streaming = 1;
-    context->codec_storage_count = 0;
-    context->codec_ready_to_send = 0;
-    btstack_run_loop_remove_timer(&context->audio_timer);
+    a2dp_demo_timer_pause(context);
 }
 
 static void a2dp_demo_timer_pause(a2dp_media_sending_context_t * context){
     is_streaming = false;
+    stream_recovery_reset(&stream_recovery);
+    btstack_run_loop_remove_timer(&suspend_recovery_timer);
+    media_send_retry = false;
     context->time_audio_data_sent = 0;
     context->acc_num_missed_samples = 0;
     context->samples_ready = 0;
-    context->streaming = 1;
+    context->streaming = 0;
+    context->codec_num_frames = 0;
     context->codec_storage_count = 0;
     context->codec_ready_to_send = 0;
     btstack_run_loop_remove_timer(&context->audio_timer);
@@ -1858,12 +1870,18 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             break;
 
         case AVDTP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
-            a2dp_demo_send_media_packet();
+            if (media_event_is_current(
+                    avdtp_subevent_streaming_can_send_media_packet_now_get_avdtp_cid(packet),
+                    avdtp_subevent_streaming_can_send_media_packet_now_get_local_seid(packet)) &&
+                stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(&media_tracker))) {
+                a2dp_demo_send_media_packet();
+            }
             break;  
 
 
         case AVDTP_SUBEVENT_SIGNALING_ACCEPT:
-            // TODO check cid
+            if (!media_event_is_current(avdtp_subevent_signaling_accept_get_avdtp_cid(packet),
+                                        avdtp_subevent_signaling_accept_get_local_seid(packet))) break;
             signal_identifier = avdtp_subevent_signaling_accept_get_signal_identifier(packet);
             if (is_cmd_triggered_localy){
                 is_cmd_triggered_localy = 0;
@@ -1877,22 +1895,30 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                     break;
                 case  AVDTP_SI_START:
                     printf("Stream started.\n");
+                    btstack_run_loop_remove_timer(&suspend_recovery_timer);
+                    stream_recovery_start_accepted(&stream_recovery, media_endpoint_is_streaming(&media_tracker));
                     if (finish_scan_avdtp_codec){
                         a2dp_demo_timer_start(&media_tracker);
-                        is_streaming = true;
-                        start_led_blink();
+                        if (is_streaming) start_led_blink();
                     }
                     break;
-                case AVDTP_SI_SUSPEND:
+                case AVDTP_SI_SUSPEND: {
+                    bool restart = stream_recovery_suspend_accepted(&stream_recovery,
+                        avdtp_subevent_signaling_accept_get_is_initiator(packet) != 0);
                     printf("Stream paused.\n");
                     // Cancel recovery timer — suspend response arrived
-                    suspend_recovery_pending = false;
+                    stream_recovery_reset(&stream_recovery);
                     btstack_run_loop_remove_timer(&suspend_recovery_timer);
                     a2dp_demo_timer_pause(&media_tracker);
-                    // Auto-restart: ask to resume so AirPods reset their decoder
-                    printf("Auto-restarting stream...\n");
-                    avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+                    if (restart) {
+                        printf("Resuming stream after local suspend recovery...\n");
+                        uint8_t status = avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+                        if (status != ERROR_CODE_SUCCESS) {
+                            printf("Recovery start failed (status %u); waiting for stream start\n", status);
+                        }
+                    }
                     break;
+                }
                 case AVDTP_SI_ABORT:
                 case AVDTP_SI_CLOSE:
                     printf("Stream released.\n");
@@ -1904,28 +1930,24 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             break;
 
         case AVDTP_SUBEVENT_SIGNALING_REJECT:
+            if (!media_event_is_current(avdtp_subevent_signaling_reject_get_avdtp_cid(packet),
+                                        avdtp_subevent_signaling_reject_get_local_seid(packet)) ||
+                !avdtp_subevent_signaling_reject_get_is_initiator(packet)) break;
             signal_identifier = avdtp_subevent_signaling_reject_get_signal_identifier(packet);
             printf("Rejected %s\n", avdtp_si2str(signal_identifier));
-            // If suspend or start was rejected during recovery, restart timer
+            // A rejected START leaves the endpoint OPEN, even with signaling connected.
             if (signal_identifier == AVDTP_SI_SUSPEND || signal_identifier == AVDTP_SI_START) {
-                suspend_recovery_pending = false;
-                btstack_run_loop_remove_timer(&suspend_recovery_timer);
-                if (a2dp_is_connected_flag) {
-                    printf("Restarting audio timer after reject\n");
-                    a2dp_demo_timer_start(&media_tracker);
-                }
+                a2dp_demo_timer_pause(&media_tracker);
             }
             break;
         case AVDTP_SUBEVENT_SIGNALING_GENERAL_REJECT:
+            if (!media_event_is_current(avdtp_subevent_signaling_general_reject_get_avdtp_cid(packet),
+                                        avdtp_subevent_signaling_general_reject_get_local_seid(packet)) ||
+                !avdtp_subevent_signaling_general_reject_get_is_initiator(packet)) break;
             signal_identifier = avdtp_subevent_signaling_general_reject_get_signal_identifier(packet);
             printf("Rejected %s\n", avdtp_si2str(signal_identifier));
             if (signal_identifier == AVDTP_SI_SUSPEND || signal_identifier == AVDTP_SI_START) {
-                suspend_recovery_pending = false;
-                btstack_run_loop_remove_timer(&suspend_recovery_timer);
-                if (a2dp_is_connected_flag) {
-                    printf("Restarting audio timer after general reject\n");
-                    a2dp_demo_timer_start(&media_tracker);
-                }
+                a2dp_demo_timer_pause(&media_tracker);
             }
             break;
         case AVDTP_SUBEVENT_STREAMING_CONNECTION_RELEASED:

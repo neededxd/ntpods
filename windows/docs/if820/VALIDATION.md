@@ -39,6 +39,21 @@ On 26 November 2026, the app and hardware projects were moved into this upstream
 
 The relocated IF820 helper checks passed (30 flash-helper checks, panel self-test, native framing/fuzz and heart-rate parser/lifecycle tests), as did the Pico checks (32 flash-helper checks, panel self-test and native protocol fuzz tests). The complete Pico firmware was not rebuilt during source migration. The physical results earlier in this document apply to the previously installed build; these source-layout checks do not replace a new hardware validation run.
 
+## Recovery update: 27 November 2026
+
+The reported regression affected both heart rate and audio. During diagnosis, the audio host repeatedly restarted its media timer after a rejected START, then attempted SUSPEND while the endpoint was not streaming. The update gates sends on accepted START/current endpoint state and stops the invalid recovery loop. It also fixes heart-rate retry handoff across reconnects, preserves monitoring intent during a disconnect, and adds bounded recovery after live readings stop.
+
+Before installation, fresh heart-rate reports returned after the user disconnected a second device and monitoring was restarted. This is an observed multipoint interaction, not proof that the update can take sensor ownership from another device. Keep that distinction when evaluating recovery reports.
+
+- Release daemon build and **13 tests** passed, including generation cancellation, retry handoff and clock-driven stale/recovery behavior. WinUI build and contract tests passed. The host build, existing self-tests and new MSVC `/W4 /WX /RTC1` stream-recovery sequence tests passed.
+- The updated app was installed per user with **575 payload files** hash-verified. Settings/history and the separate standalone executable were preserved; a timestamped installation backup was retained. GUI, daemon and host were observed running from the installed directory.
+- The installed main app reconnected through IF820, reported current earbud batteries, a ready AACP channel, `bt_streaming=true` and fresh decoded heart-rate samples. Evidence: local `hr-installed-recovery.json`.
+- A deliberate sensor-stop command left monitoring enabled. Readings became stale, the watchdog logged a recovery after twelve seconds, and real readings resumed through the same daemon/host processes without an audio reconnect. Evidence: local `hr-installed-watchdog.json` and the installed daemon log. This verifies recovery from this injected sensor stop, not every firmware or multipoint failure.
+- A quiet three-second stereo tone overlapped five seconds of microphone capture. All Windows buffers completed, **320,000 microphone frames** arrived, and microphone signal was observed. No recording was saved. The user confirmed **"Yes—clear audio and live BPM."** Evidence: local `recovery-installed-duplex.json`.
+- The preserved heart-rate database passed a read-only integrity check with `ok`; its active session contained new samples. Secure Boot remained enabled.
+
+Peer SUSPEND now waits for an accepted peer START or an explicit Reconnect instead of immediately reclaiming playback. Automatic resume after reopening the case with an existing AVDTP connection was not physically validated in this update; AVRCP PLAY alone currently only unmutes. The separately retained standalone binary was not replaced by this recovery update.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.
