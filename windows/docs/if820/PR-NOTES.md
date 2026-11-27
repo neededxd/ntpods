@@ -14,6 +14,8 @@ Boot enabled and Windows' built-in USB audio/serial drivers.
   display, history flush on shutdown and a single main-app instance.
 - Preserves monitoring intent across reconnects, recovers boundedly from a
   stopped sensor feed and prevents media sends after a rejected audio START.
+- Removes the extra Bluetooth startup volume reduction while retaining Windows
+  USB volume/mute and reporting confirmed remote volume for diagnostics.
 - Retains standalone IF820 and earlier Pico source, build dependencies, tests,
   recovery source and licenses under `windows/if820` and `windows/pico2w`.
 - Adds a per-user installer that backs up replaced files, preserves data and

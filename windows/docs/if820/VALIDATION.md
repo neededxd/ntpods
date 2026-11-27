@@ -54,6 +54,17 @@ Before installation, fresh heart-rate reports returned after the user disconnect
 
 Peer SUSPEND now waits for an accepted peer START or an explicit Reconnect instead of immediately reclaiming playback. Automatic resume after reopening the case with an existing AVDTP connection was not physically validated in this update; AVRCP PLAY alone currently only unmutes. The separately retained standalone binary was not replaced by this recovery update.
 
+## Volume correction: 27 November 2026
+
+The user reported lower maximum loudness than their phone while Windows volume was 100%. Source review found an independent AVRCP startup request for 64/127, in addition to the USB firmware's existing Windows-controlled PCM attenuation. The old request ignored a busy return from BTstack, so its actual applied value was not known. The update requests full Bluetooth scale once per AVRCP connection, retries only local busy results with a bound, and reports confirmed remote volume separately from the requested value. It does not add PCM amplification or change the dongle firmware. Later remote volume changes are respected.
+
+- Focused MSVC `/W4 /WX /RTC1` tests passed for initial/interim telemetry, busy retry exhaustion, accepted/rejected responses, timeout, user-action cancellation and reconnect. The complete host build/self-tests and daemon release build passed. A separate source review found no blocking issue.
+- Windows volume was verified at 25% before installation to avoid a sudden level increase. All 575 installed payload files were verified; the separate standalone executable was preserved.
+- On the real connection, confirmed AVRCP volume changed from **82/127 to 127/127**. This is live telemetry from the new build, not a measurement of the old startup request. Bluetooth playback remained active, current battery telemetry arrived, and fresh heart-rate readings resumed. Evidence: installed daemon log and local `volume-installed-connection.json`.
+- After adjusting their listening level, the user confirmed **"Yes, loudness is good now."** No additional test tone or microphone recording was needed. These checks confirm this user's corrected listening level; they are not a calibrated acoustic comparison with a phone.
+
+The existing direct AVRCP PLAY/PAUSE commands still do not retry a locally busy result, so a gesture can occasionally need repeating. This update does not implement two-way synchronization of earbud volume gestures with the Windows slider.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

@@ -162,8 +162,8 @@ impl Session {
                 if v["event"] == "status" {
                     // Record transport transitions only: no addresses, sensor
                     // values, raw packets or audio enter this diagnostic line.
-                    let status = format!("IF820: radio={} connected={} aacp={} usb_playback={} bt_streaming={} mic={} usb_audio={} control_drops={}",
-                        v["hci_ready"], v["connected"], v["aacp"], v["playback"], v["bt_streaming"], v["mic"], v["audio_bridge"], v["control_drops"]);
+                    let status = format!("IF820: radio={} connected={} aacp={} usb_playback={} bt_streaming={} bt_volume={} mic={} usb_audio={} control_drops={}",
+                        v["hci_ready"], v["connected"], v["aacp"], v["playback"], v["bt_streaming"], v["bt_volume"], v["mic"], v["audio_bridge"], v["control_drops"]);
                     if status != last_status { crate::log(&status); last_status = status; }
                 } else if v["event"] == "error" {
                     crate::log(&format!("IF820 companion error: {}", v["error"].as_str().unwrap_or("unspecified")));
