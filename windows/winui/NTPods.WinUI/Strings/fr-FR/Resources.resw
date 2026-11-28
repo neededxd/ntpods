@@ -79,6 +79,9 @@
   <data name="BatteryCaseLabel.Text" xml:space="preserve"><value>Boîtier</value></data>
 
   <!-- ===== VolumeCard ===== -->
+  <data name="MicGain_Title" xml:space="preserve"><value>Gain du microphone</value></data>
+  <data name="MicGain_Hint" xml:space="preserve"><value>Augmente le volume du microphone. Un gain élevé peut déformer les sons forts.</value></data>
+  <data name="MicGain_Unavailable" xml:space="preserve"><value>Le gain du microphone est indisponible.</value></data>
   <data name="HardwareVolume_Title" xml:space="preserve"><value>Volume matériel des AirPods</value></data>
   <data name="HardwareVolume_Synchronized" xml:space="preserve"><value>Synchronisé avec Windows</value></data>
   <data name="HardwareVolume_Separate" xml:space="preserve"><value>Indépendant du volume Windows</value></data>

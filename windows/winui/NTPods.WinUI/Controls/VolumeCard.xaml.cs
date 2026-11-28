@@ -19,10 +19,15 @@ public sealed partial class VolumeCard : UserControl
     // Extra guard specifically for the slider: assigning Slider.Value fires
     // ValueChanged synchronously and must never be echoed back as a SetVolume.
     private bool _suppressVolume;
+    private bool _micGainEditable;
+    private int? _pendingMicGain;
+    private readonly DispatcherTimer _micGainTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
 
     public VolumeCard()
     {
         InitializeComponent();
+        _micGainTimer.Tick += (_, _) => FlushMicGain();
+        Unloaded += (_, _) => FlushMicGain();
     }
 
     /// Render the slider / mute state from a daemon Snapshot.
@@ -36,12 +41,30 @@ public sealed partial class VolumeCard : UserControl
             _suppressVolume = false;
             VolumeText.Text = s.Muted ? Localize.Get("Volume_Muted") : $"{s.Volume}%";
             MuteToggle.IsChecked = s.Muted;
+            VolumeSlider.IsEnabled = s.Connected;
+            MuteToggle.IsEnabled = s.Connected;
             HardwareVolumeSection.Visibility = HardwareVolumeReading.Visible(s) ? Visibility.Visible : Visibility.Collapsed;
             var raw = HardwareVolumeReading.Raw(s);
             HardwareVolumeText.Text = raw is byte value ? $"{HardwareVolumeReading.Percent(value)}% · {value}/127" : "--";
             HardwareVolumeBar.Value = raw ?? 0;
             HardwareVolumeBar.Visibility = raw.HasValue ? Visibility.Visible : Visibility.Collapsed;
             HardwareVolumeStatus.Text = Localize.Get(HardwareVolumeReading.StatusKey(s));
+            MicGainSection.Visibility = MicrophoneGain.Visible(s) ? Visibility.Visible : Visibility.Collapsed;
+            _micGainEditable = MicrophoneGain.Editable(s);
+            MicGainSlider.IsEnabled = _micGainEditable;
+            var micGain = MicrophoneGain.Value(s);
+            if (!_micGainEditable)
+            {
+                _micGainTimer.Stop();
+                _pendingMicGain = null;
+            }
+            // A snapshot arriving while dragging must not overwrite the edit.
+            if (_pendingMicGain is null)
+            {
+                MicGainSlider.Value = micGain ?? 0;
+                MicGainText.Text = micGain is int db ? MicrophoneGain.Format(db) : "--";
+            }
+            MicGainHint.Text = Localize.Get(micGain.HasValue ? "MicGain_Hint" : "MicGain_Unavailable");
         }
         finally
         {
@@ -56,4 +79,22 @@ public sealed partial class VolumeCard : UserControl
     }
 
     private void Mute_Click(object sender, RoutedEventArgs e) => Client?.ToggleMute();
+
+    private void MicGain_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_applying || !_micGainEditable) return;
+        int db = (int)Math.Round(e.NewValue);
+        MicGainText.Text = MicrophoneGain.Format(db);
+        _pendingMicGain = db;
+        // Coalesce dragging before issuing a host command and persisting it.
+        _micGainTimer.Stop();
+        _micGainTimer.Start();
+    }
+
+    private void FlushMicGain()
+    {
+        _micGainTimer.Stop();
+        if (_micGainEditable && _pendingMicGain is int db) Client?.SetMicGain(db);
+        _pendingMicGain = null;
+    }
 }

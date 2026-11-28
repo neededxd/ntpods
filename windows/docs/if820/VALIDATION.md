@@ -719,6 +719,44 @@ was clear in both earbuds after installation. This verifies ordinary playback
 after the change; automatic recovery from this specific host interruption is
 covered by the recorded-counter regression, not a reproduced physical stall.
 
+## Microphone gain control (29 November 2026, local time)
+
+The main app's Volume card now includes an IF820-only microphone gain slider
+from 0 to +24 dB in 1 dB steps. Default 0 dB is sample-identical to the old path.
+The Windows host applies gain after AAC-ELD microphone decoding, before sending
+mono PCM to the dongle's USB capture endpoint. Live changes ramp over 640
+samples (10 ms at the measured 64 kHz delivery clock); there is no added audio
+queue, AGC, gate or codec change. Saturation prevents signed-sample wrap, but
+excessive boost can still clip loud input. Playback volume is independent.
+
+The daemon validates the setting and saves it in the current user's
+`NTPods/if820-mic-gain.json`. Each fresh idle host receives the saved setting
+before the daemon requests connection. An older host remains usable with the
+control unavailable. UI snapshots report fresh host-confirmed gain, not a saved
+or merely requested value. Failed commands do not overwrite the saved setting;
+persistence failures are reported explicitly. The installer retains the file
+and includes it in subsequent user-data backups. Firmware is unchanged.
+
+Validation passed: the WinUI build and cross-language contract tests, all 45
+daemon tests (including atomic preference replacement, restore and failures),
+and the full host self-test. DSP cases cover all 65,536 samples at unity, known
+6/12/24 dB values, both saturation limits, zero input, ramp chunk boundaries,
+mid-ramp changes and microphone reset. Protocol cases reject fractional,
+negative, excessive and malformed values. Existing codec and automatic audio
+recovery checks also passed.
+
+Installed at 22:35:56 UTC on 28 November (00:35:56 local on 29 November), with
+577 payload files verified. Host SHA-256:
+`564637CFA70E523706DED7D8658F8A612EF5FB4CB88F6EFF4423F15ED92F5FB0`.
+After reconnect, microphone reports initially showed equal input/output peaks
+at 0 dB. A live `SetMicGain { db: 3 }` command arrived at 22:36:14.739 UTC.
+Subsequent reports confirmed +3 dB: for example, input peak 709 became 1,001,
+consistent with the expected amplitude multiplier. At 22:36:59 UTC, decoding
+and clipping counters remained zero, as did playback loss and underruns.
+No microphone recording was saved. Automated visual inspection was stopped
+with Escape. The user continued adjusting the control afterward, and subsequent
+gain changes were reflected in both host reports and the saved preference.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

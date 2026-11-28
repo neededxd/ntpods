@@ -106,6 +106,37 @@ Require(HardwareVolumeReading.Raw(hardware) is null, "Disconnect retained a hard
 hardware.Connected = true; hardware.ConnectionTransport = "windows";
 Require(!HardwareVolumeReading.Visible(hardware) && HardwareVolumeReading.Raw(hardware) is null,
     "IF820 hardware viewer remained visible after transport changed.");
+Require(legacy.MicGainDb is null && !MicrophoneGain.Visible(legacy) && !MicrophoneGain.Editable(legacy),
+    "Older snapshots fabricated a microphone gain setting.");
+var micGain = ((DaemonEvent.State)Wire.ParseEvent("""{"event":"state","connection_transport":"if820","connected":true,"volume":50,"mic_gain_db":6}""")!).Snapshot;
+Require(MicrophoneGain.Visible(micGain) && MicrophoneGain.Value(micGain) == 6
+    && MicrophoneGain.Editable(micGain) && micGain.Volume == 50,
+    "Microphone gain was lost or confused with playback volume.");
+micGain.Connected = false;
+Require(MicrophoneGain.Editable(micGain), "Disconnected AirPods prevented saving supported microphone gain.");
+foreach (int db in new[] { 0, 12, 24 })
+{
+    micGain.MicGainDb = db;
+    Require(MicrophoneGain.Value(micGain) == db && MicrophoneGain.Editable(micGain),
+        "Valid microphone gain was rejected.");
+    Require(Wire.ToLine(new SetMicGainCmd { Db = db }) == $"{{\"cmd\":\"set_mic_gain\",\"db\":{db}}}\n",
+        "Microphone gain command wire contract changed.");
+}
+Require(MicrophoneGain.Format(0) == "0 dB" && MicrophoneGain.Format(6) == "+6 dB",
+    "Unity/boost gain labels are ambiguous.");
+foreach (int? db in new int?[] { null, -1, 25, int.MaxValue })
+{
+    micGain.MicGainDb = db;
+    Require(MicrophoneGain.Value(micGain) is null && !MicrophoneGain.Editable(micGain),
+        "Unknown or invalid gain was presented as editable.");
+}
+micGain.MicGainDb = 6;
+micGain.DongleFlashActive = true;
+Require(!MicrophoneGain.Editable(micGain), "Microphone gain remained actionable during firmware flashing.");
+micGain.DongleFlashActive = false;
+micGain.ConnectionTransport = "windows";
+Require(!MicrophoneGain.Visible(micGain) && MicrophoneGain.Value(micGain) is null,
+    "IF820 microphone gain remained available after changing transport.");
 Require(HeartRateReading.MonitoringEnabled(legacy, true), "Legacy connected switch state was lost.");
 Require(HeartRateReading.FreshBpm(legacy, 4999) == 82 && HeartRateReading.FreshBpm(legacy, 5001) is null,
     "Legacy compatibility lost bounded freshness.");
@@ -190,7 +221,7 @@ Require(!legacy.DongleFlashReady, "An older daemon falsely reported flash readin
 await FirmwareTests.RunAsync();
 if (args is ["--verify-firmware-bundle", var archivePath, var manifestPath])
     FirmwareTests.VerifyBundle(archivePath, manifestPath);
-Console.WriteLine("WinUI IPC, firmware bundle/protocol, connection management, bounded log tails, hardware volume, heart rate, VRChat sharing and instance IPC: PASS");
+Console.WriteLine("WinUI IPC, firmware bundle/protocol, connection management, bounded log tails, hardware volume, microphone gain, heart rate, VRChat sharing and instance IPC: PASS");
 }
 catch (Exception ex)
 {

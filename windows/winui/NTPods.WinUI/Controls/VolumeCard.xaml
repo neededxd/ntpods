@@ -45,6 +45,24 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
             </StackPanel>
             <ToggleButton x:Name="MuteToggle" Content="{Binding [MuteToggle_Content], Source={StaticResource Loc}}" Click="Mute_Click" />
+            <StackPanel x:Name="MicGainSection" Spacing="4" Margin="0,8,0,0" Visibility="Collapsed">
+                <TextBlock Text="{Binding [MicGain_Title], Source={StaticResource Loc}}"
+                           Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Slider x:Name="MicGainSlider" Minimum="0" Maximum="24" StepFrequency="1"
+                            IsEnabled="False" VerticalAlignment="Center"
+                            AutomationProperties.Name="{Binding [MicGain_Title], Source={StaticResource Loc}}"
+                            ValueChanged="MicGain_ValueChanged" />
+                    <TextBlock x:Name="MicGainText" Grid.Column="1" Text="--" MinWidth="56"
+                               Margin="8,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+                <TextBlock x:Name="MicGainHint" FontSize="12" TextWrapping="Wrap"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
         </StackPanel>
     </Border>
 </UserControl>

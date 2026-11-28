@@ -5,7 +5,7 @@
 //
 // Wraps fdk-aac's aacDecoder_* API: TT_MP4_RAW transport, mono, configured
 // with the fixed 4-byte AudioSpecificConfig from librepods. Decoded PCM
-// lands in a lock-free ring consumed by the USB mic endpoint (uac.c).
+// is amplified on the host and sent over the bridge to the USB mic endpoint.
 //
 
 #ifndef AACP_MIC_DEC_H
@@ -22,23 +22,24 @@ bool aacp_mic_dec_init(void);
 // True if the decoder was successfully opened at boot.
 bool aacp_mic_dec_ready(void);
 
+// Software microphone boost, 0..24 dB. The requested target persists across
+// microphone sessions and changes smoothly over 10 ms during live capture.
+// Called on the BTstack thread, including before connecting to the AirPods.
+bool aacp_mic_set_gain_db(unsigned db);
+unsigned aacp_mic_gain_db(void);
+
 // Decode one AAC-ELD access unit. Updates internal statistics.
 // Returns true on a successfully decoded frame.
 bool aacp_mic_dec_decode(const uint8_t *au, uint16_t len);
 
-// Emit the once-per-second "[DEC]" statistics line and reset interval
-// counters. Called from the mic stats timer in btstack_aacp.c.
+// Emit cumulative decode/clipping counters and interval PCM peaks. Peaks are
+// cleared after reporting. Called from the mic stats timer in btstack_aacp.c.
 void aacp_mic_dec_report(void);
 
 // Reset cumulative statistics (called on mic START).
 void aacp_mic_dec_reset_stats(void);
 
-// --- Decoded-PCM ring buffer (mono 16-bit @ 64 kHz) ---
-// Single producer (decoder, BTstack context) / single consumer (USB IN
-// callback in the USB timer IRQ) — lock-free.
-
-// Pull up to `n` samples into dst; returns the number actually read.
-// The USB callback zero-fills any shortfall.
+// Retained compatibility stub; host delivery uses audio_bridge_send directly.
 uint32_t aacp_mic_pcm_read(int16_t *dst, uint32_t n);
 
 // Drop any buffered samples (called on mic START for a clean session).

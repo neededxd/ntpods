@@ -107,6 +107,10 @@ pub struct Snapshot {
     /// IF820 volume synchronization phase; empty when unavailable.
     #[serde(default)]
     pub hardware_volume_sync: String,
+    /// Confirmed IF820 microphone boost, 0..=24 dB. None when the host is
+    /// unavailable, stale or does not support microphone gain.
+    #[serde(default)]
+    pub mic_gain_db: Option<u8>,
     /// The output is muted.
     pub muted: bool,
     /// Latest validated heart-rate BPM (AirPods Pro 3 RTBuddy). `None` when HR
@@ -175,6 +179,8 @@ pub enum Command {
     StepVolume { delta: i32 },
     /// Set the output volume to an absolute percent 0..=100 (e.g. a slider).
     SetVolume { percent: u8 },
+    /// Set IF820 microphone boost in integer dB, 0..=24; zero is unchanged PCM.
+    SetMicGain { db: i32 },
     /// Mute/unmute the output.
     ToggleMute,
     /// Enable/disable AirPods Pro 3 heart-rate monitoring (opt-in; off by

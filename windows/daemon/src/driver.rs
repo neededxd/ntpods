@@ -49,6 +49,7 @@ impl Driver {
     pub fn pair_airpods(&self, new_device: bool) -> io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":if new_device {"pair"} else {"repair_pairing"}})),_=>Err(io::Error::new(io::ErrorKind::Unsupported,"Pair AirPods requires the IF820 dongle")) } }
     pub fn flush_if820_controls(&self) { if let Self::If820(d)=self { d.flush_controls(); } }
     pub fn mic_mode(&self,auto:bool,manual:bool)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"mic_mode","auto":auto,"manual":manual})),_=>Ok(()) } }
+    pub fn mic_gain(&self,db:u8)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"mic_gain","db":db})),_=>Err(io::Error::new(io::ErrorKind::Unsupported,"Microphone gain requires the IF820 dongle")) } }
     pub fn disconnect(&self)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"disconnect"})),_=>Ok(()) } }
     pub fn reconnect(&self)->io::Result<()> { match self { Self::If820(d)=>d.command(serde_json::json!({"cmd":"reconnect"})),_=>Ok(()) } }
     pub fn close_now(&self) { match self { Self::Windows(d)=>d.close_now(),Self::If820(d)=>d.close() } }

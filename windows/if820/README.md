@@ -104,10 +104,23 @@ This restores the RP2040 only. After restoring the factory probe, `Manage-Dongle
 
 ## Implemented behavior
 
+In the main NTPods app, **Volume → Microphone gain** boosts the IF820 microphone
+from **0 to +24 dB**. Start with **+6 dB** for quiet speech and adjust as needed;
+high gain can distort loud sounds and amplify background noise. **0 dB** leaves
+the decoded samples unchanged. The setting is independent of playback volume,
+is saved per Windows user, and returns after app restarts and Restore audio.
+It affects apps that capture from **Microphone (NTPods IF820 Audio)**.
+
+The boost runs in the Windows audio host after microphone decoding and before
+USB capture delivery. Changes ramp over 10 ms without adding a queue or changing
+the codec. No dongle firmware update is needed. The control is unavailable when
+the IF820 host is missing or too old to report its microphone-gain setting.
+
 | Function | Implementation |
 |---|---|
 | Windows playback | USB stereo, 48 kHz / 16-bit PCM; stereo AAC-ELD playback confirmed clear and continuous in both AirPods |
 | Windows microphone | USB mono, 64 kHz / 16-bit PCM; real AirPods microphone AAC-ELD capture decoded without errors during the test |
+| Microphone gain | Main-app slider, 0 to +24 dB software boost, saved and restored before a fresh host connects |
 | Simultaneous playback and microphone | Six-second playback / eight-second capture overlap passed; extended calls not yet tested |
 | Bluetooth controller and discovery | Custom bridge HCI responses, host controller startup and repeated nearby-device discovery validated |
 | Listening modes | ANC command confirmed by actual mode telemetry with earbuds worn; off, transparency and adaptive commands also implemented |

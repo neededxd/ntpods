@@ -106,7 +106,7 @@ $movedOld = [Collections.Generic.List[string]]::new()
 $movedNew = [Collections.Generic.List[string]]::new()
 try {
     Stop-MainApp
-    foreach ($name in @('winui-settings.json','heart-rate.sqlite3','heart-rate.sqlite3-wal','heart-rate.sqlite3-shm')) {
+    foreach ($name in @('winui-settings.json','if820-mic-gain.json','heart-rate.sqlite3','heart-rate.sqlite3-wal','heart-rate.sqlite3-shm')) {
         $path = Get-ChildPath $destination $name
         if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path -Destination (Get-ChildPath $backup ('user-data\' + $name)) }
     }

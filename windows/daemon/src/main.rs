@@ -15,6 +15,7 @@ mod devnode;
 mod driver;
 mod if820;
 mod if820_control;
+mod if820_mic_gain;
 mod diagnostics;
 mod dongle_flash;
 mod if820_volume;
@@ -154,6 +155,7 @@ struct Ctx {
     mic_on: Arc<AtomicBool>,
     mic_manual: Arc<AtomicBool>,
     auto_mode: Arc<AtomicBool>,
+    mic_gain: Arc<Mutex<if820_mic_gain::Preferences>>,
     /// AirPods Pro 3 heart-rate monitoring is on (opt-in — off by default). When
     /// set, `run_receiver` feeds each recv chunk into the RTBuddy HR decoder.
     hr_on: Arc<AtomicBool>,
@@ -259,6 +261,7 @@ impl Ctx {
         let pair_pending = self.if820_requests.lock().unwrap().pairing();
         let (flash_active,flash_ready)={let gate=self.dongle_flash.lock().unwrap();(gate.requested(),gate.ready())};
         let (hardware_volume, hardware_volume_sync) = if820_volume::hardware_reading(dongle.as_ref());
+        let mic_gain_db = if820_mic_gain::confirmed(dongle.as_ref());
         let snap = {
             let mut s = self.state.lock().unwrap();
             s.if820_available = available;
@@ -268,6 +271,7 @@ impl Ctx {
             s.pairing = pair_pending || dongle.as_ref().is_some_and(|h| h.value["pairing"]==true);
             s.hardware_volume = hardware_volume;
             s.hardware_volume_sync = hardware_volume_sync;
+            s.mic_gain_db = mic_gain_db;
             s.mic_recording = self.mic_on.load(Ordering::Relaxed);
             s.mic_available = dongle.as_ref().map(|h| h.received.elapsed()<Duration::from_secs(5) && h.value["audio_bridge"]==true).unwrap_or_else(|| self.pipe.is_open());
             if let Some(h)=&dongle {
@@ -319,14 +323,17 @@ impl Ctx {
         let muted = volume::is_muted();
         let host = self.driver_cell.lock().unwrap().as_ref().and_then(|d| d.host_status());
         let (hardware_volume, hardware_volume_sync) = if820_volume::hardware_reading(host.as_ref());
+        let mic_gain_db = if820_mic_gain::confirmed(host.as_ref());
         let changed = {
             let mut s = self.state.lock().unwrap();
             let c = s.volume != vol || s.muted != muted
-                || s.hardware_volume != hardware_volume || s.hardware_volume_sync != hardware_volume_sync;
+                || s.hardware_volume != hardware_volume || s.hardware_volume_sync != hardware_volume_sync
+                || s.mic_gain_db != mic_gain_db;
             s.volume = vol;
             s.muted = muted;
             s.hardware_volume = hardware_volume;
             s.hardware_volume_sync = hardware_volume_sync;
+            s.mic_gain_db = mic_gain_db;
             c
         };
         if changed {
@@ -1200,6 +1207,21 @@ fn apply_command(ctx: &Ctx, cmd: Command) {
             ctx.conv_duck.lock().unwrap().user_set(percent.min(100));
             ctx.sync_volume();
         }
+        Command::SetMicGain { db } => {
+            let driver = ctx.driver_cell.lock().unwrap().clone();
+            let result = match driver {
+                Some(driver) if driver.is_if820() && if820_mic_gain::confirmed(driver.host_status().as_ref()).is_some() =>
+                    ctx.mic_gain.lock().unwrap().set(db, |db| driver.mic_gain(db)),
+                _ => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "Microphone gain is unavailable until the IF820 host is ready")),
+            };
+            if let Err(error) = result {
+                log(&format!("IF820 microphone gain: {error}"));
+                ctx.overlay(&error.to_string());
+            }
+            // Never publish the requested value optimistically: the host's
+            // next status confirms the accepted target, including zero dB.
+            ctx.push_state();
+        }
         Command::ToggleMute => {
             volume::toggle_mute();
             ctx.sync_volume();
@@ -1446,15 +1468,27 @@ fn wait_if820_ready(ctx: &Ctx, driver: &driver::Driver, fresh: bool) -> bool {
     }
     let mut action_at: Option<Instant>=None;
     let mut update_at=Instant::now()-Duration::from_secs(2);
+    let mut mic_gain_restored = !fresh;
     loop {
         if ctx.shutting_down.load(Ordering::Relaxed) || ctx.dongle_flash.lock().unwrap().requested() || if820::flasher_active() || driver.should_switch()
             || !driver.if820_alive() || !if820::available() { return false; }
         let host=driver.host_status().unwrap();
+        // New hosts start --idle. Restore the saved boost after the first
+        // capability-bearing status and before Connect can start microphone
+        // capture. An older host without this field remains usable at unity.
+        if !mic_gain_restored && host.value["event"] == "status" {
+            let result = ctx.mic_gain.lock().unwrap().restore(if820_mic_gain::confirmed(Some(&host)), |db| driver.mic_gain(db));
+            mic_gain_restored = true;
+            if let Err(error) = result {
+                log(&format!("IF820 microphone gain restore failed: {error}"));
+                ctx.overlay("Could not restore microphone gain. Check the gain slider after connecting.");
+            }
+        }
         // Before HCI readiness Stop can still cancel pending Pair/Connect; no
         // command is written to a controller that is still booting.
         let action_result = {
             let mut requests=ctx.if820_requests.lock().unwrap();
-            if host.value["hci_ready"]==true {
+            if mic_gain_restored && host.value["hci_ready"]==true {
                 requests.take().map(|action| {
                     action_at=Some(Instant::now());
                     let reset = action!=Action::Connect;
@@ -2570,6 +2604,10 @@ fn main() {
     let pipe = Arc::new(micpipe::MicPipeCell::new());
     log(&format!("mic pipe opened: {}", pipe.is_open()));
     log(&format!("mic driver: {}", micpipe::driver_kind()));
+    let mic_gain = if820_mic_gain::Preferences::load(if820_mic_gain::path()).unwrap_or_else(|error| {
+        log(&format!("IF820 microphone gain preference could not be loaded; using 0 dB: {error}"));
+        if820_mic_gain::Preferences::new(if820_mic_gain::path())
+    });
     let ctx = Ctx {
         state: Arc::new(Mutex::new(Snapshot {
             dev_name: dev_name.clone(),
@@ -2587,6 +2625,7 @@ fn main() {
         mic_on: Arc::new(AtomicBool::new(false)),
         mic_manual: Arc::new(AtomicBool::new(false)),
         auto_mode: Arc::new(AtomicBool::new(true)),
+        mic_gain: Arc::new(Mutex::new(mic_gain)),
         hr_on: Arc::new(AtomicBool::new(false)),
         hr_got_sample: Arc::new(AtomicBool::new(false)),
         hr_stream_live: Arc::new(AtomicBool::new(false)),

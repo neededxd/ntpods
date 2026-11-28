@@ -69,12 +69,13 @@ public sealed partial class DevicePage : UserControl
         MultipointCard.Update(s);
         HeartRateCard.Update(s);
 
-        // Disable every interactive control while there's no proper connection — a
+        // Disable device commands while there's no proper connection — a
         // disconnected/desynced link can't apply commands, so the controls shouldn't
         // look actionable (Battery stays as an informational read-out). Use "Reparar
         // ligação" in the header to force a clean reconnect.
         bool on = s.Connected;
-        VolumeCard.IsEnabled = on;
+        // VolumeCard gates playback controls itself; IF820 microphone gain stays
+        // editable with AirPods disconnected while a compatible host is alive.
         AdaptiveNoiseCard.IsEnabled = on;
         NoiseControlCard.IsEnabled = on;
         FeaturesCard.IsEnabled = on;
