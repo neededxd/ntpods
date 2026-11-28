@@ -644,8 +644,20 @@ backup. Installed host SHA-256:
 `951259A1A43BAA12CAD0DF986EA7EF04F6FF30DC1190D861CFF00AFDE6BAC998`.
 The retained standalone installation and dongle firmware were unchanged.
 The initial connection encountered a remote refusal, retried using the saved
-bond, and reached playback/control readiness at 18:45:04 UTC. Physical
-automatic-recovery verification is recorded separately below when observed.
+bond, and reached playback/control readiness at 18:45:04 UTC.
+
+The live kitchen/return test reproduced transport damage. At 18:45:33.736 UTC
+the new guard fired on the accumulated-loss rule (10,944 dropped PCM frames,
+9,679 clipped allowance frames, current send wait only 136 ms). The ACL closed
+at 18:45:34.127; the saved-peer retry began at 18:45:37.128; authentication
+succeeded and playback START was accepted at 18:45:38.596. Playback resumed
+4.860 seconds after the trigger, without restarting the host or deleting the
+bond. Controls were subscribed again at 18:45:40.725 and volume synchronization
+was active. The user confirmed audio recovered automatically, without pressing
+Restore audio. Through 18:46:17 UTC, loss/debt counters did not increase again,
+with zero underruns/send errors and a 30 ms target. This validates this physical
+failure/recovery episode; it does not establish detection of silence without
+observable transport damage or reliable audio outside usable radio range.
 
 ## Pending or unverified
 
