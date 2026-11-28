@@ -2,7 +2,7 @@
 
 Updated **28 November 2026**. Source-clock pacing is implemented in the Windows host. The selected AAC-ELD configuration uses a **30 ms initial PCM target, a 2 ms timer and one access unit per packet**. A live software probe measured render submission to encoder ingestion at **64.966-70.847 ms** across three trials. This is not acoustic or end-to-end latency.
 
-The installed implementation also retains up to **240 ms of earned media allowance** through short scheduling/transport stalls and while queued PCM drains after USB playback stops. The final build was installed at **14:10:59 UTC**, with playback starting at **14:11:19.435 UTC**. Sustained live monitoring is ongoing; see [validation](VALIDATION.md) for the latest observed interval and counters. The timing measurements below came from the earlier 30 ms build, before that final recovery change; they do not independently validate the final recovery behavior.
+The installed implementation also retains up to **240 ms of earned media allowance** through short scheduling/transport stalls and while queued PCM drains after USB playback stops. The final build was installed at **14:10:59 UTC**, with playback starting at **14:11:19.435 UTC**. A 10-minute streaming check recorded no playback drops, underruns, send errors or clipped allowance, including a measured 73 ms send wait; see [validation](VALIDATION.md) for the interval and limitations. The timing measurements below came from the earlier 30 ms build, before the final stop/tail safeguard; they do not independently measure final-build acoustic latency.
 
 Installed host SHA-256: `CE9C4F4E24CB59DBB8F4C18CE570618781474ABF043783A189FE2D2AD6AE86EA`.
 
@@ -69,6 +69,25 @@ The measurement stops **before encoder output and Bluetooth delivery**. FDK's `n
 
 `IAudioClient::GetStreamLatency` reports a constant maximum for an initialized stream, not an observed end-to-end delay. An AVDTP sink delay report is a device-reported estimate covering sink buffering, decoding and rendering in 0.1 ms units; it is not a continuous DAC sample counter. The existing handler prints those reports, but no calibrated AirPods playout feedback was established here. Avoid summing codec-delay and sink-delay figures whose scopes may overlap. [Microsoft stream-latency documentation](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-getstreamlatency), [official Espressif A2DP API](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/bluetooth/esp_a2dp.html)
 
+## How much latency can this remove?
+
+The selected change reduces the nominal host prefill from 60 to 30 ms: **30 ms
+of that budget**. Clock matching prevents gradual queue drift; retaining elapsed
+allowance prevents additional latency from accumulating after short stalls.
+Neither effect establishes a measured acoustic improvement without a comparable
+before/after acoustic reference.
+
+Relative to the original 60 ms target, a 20 ms target would save 40 ms and a
+single-frame 10 ms target would save 50 ms. The former has little simulated
+headroom; the latter has not been established as usable. Removing all 60 ms is
+only a zero-queue arithmetic ceiling, not a practical configuration. From the
+selected 30 ms setting, those further theoretical reductions are 10 and 20 ms.
+
+The live probe also spent 34-46 ms between render submission and host PCM
+admission. Lowering the host queue cannot remove that measured upstream path,
+or the unmeasured Bluetooth/AirPods delay after the encoder. This work does not
+justify promising the removal of a perceived half-second click-to-sound delay.
+
 ## Validation and remaining work
 
 | Check | Evidence / limit |
@@ -81,7 +100,7 @@ The measurement stops **before encoder output and Bluetooth delivery**. FDK's `n
 | Marker robustness | Strict C tests and Python self-tests pass for chunk/slot splits, early encoding, phase deduplication, gain, FIR smoothing, fractional resampling, 10/20/100 ms startup fades, log rotation and malformed/old events |
 | 40 ms live trial | Source-rate learning operated, but the old 40 ms allowance cap accumulated latency after short stalls of unproven origin. At 13:55:35 UTC, `debt_clipped` reached 1,700 frames; queue occupancy subsequently exceeded 80 ms. The timer maximum stayed 22 ms; short credit waits were not logged. This identified a recovery defect rather than validating that cap |
 | 30 ms live software probe | All three marker trials completed; numbers above apply to the pre-final recovery build and an already active USB stream |
-| Final build | Offline checks passed and the build was installed at 14:10:59 UTC; the 14:11:19.435 UTC START confirmed 30 ms prefill, 2 ms timer and one-unit packets. Sustained monitoring and stop/tail observations continue; current evidence belongs in [validation](VALIDATION.md), not a claimed completed endurance run |
+| Final build | Offline checks and GitHub build passed. The 14:11:19.435 UTC START confirmed 30 ms prefill, 2 ms timer and one-unit packets. Through 14:21:28.841 UTC, playback counters remained clean and the queue averaged 30.46 ms; a 73 ms send wait retained its budget and recovered. User confirmed clear, responsive playback and pause/resume. This short check does not establish extended endurance or acoustic latency |
 
 Offline entry points are [run-playback-clock-tests.cmd](../../if820/tests/run-playback-clock-tests.cmd), [connection/diagnostic tests](../../if820/tests/run-connection-diagnostics-tests.cmd), host `--self-test`, and `Measure-PlaybackLatency.py --self-test`. The probe's `--list` is read-only; `--run --render-name "Headphones (NTPods IF820 Audio)"` plays the quiet marker and requires the updated host. Pause other playback for a controlled probe; record whether USB was already streaming.
 

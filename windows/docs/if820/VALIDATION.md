@@ -569,6 +569,28 @@ files verified and pairing/settings retained. Installed host SHA-256:
 `CE9C4F4E24CB59DBB8F4C18CE570618781474ABF043783A189FE2D2AD6AE86EA`.
 Firmware and the retained standalone installation were unchanged.
 
+From START at 14:11:19.435 through 14:21:28.841 UTC (609.4 seconds), 610
+playback reports recorded zero drops, underruns and send errors. The raw PCM
+queue averaged 30.46 ms, with a maximum sampled occupancy of 48 ms; there was
+no disconnect, new bridge RX eviction, sequence gap or clipped allowance.
+The timer maximum reached 33 ms. At 14:20:00.787, the sampled send-wait maximum
+reached 73 ms and retained allowance peaked at 77 ms. The surrounding one-second
+reports showed 19, 25 and 28 ms queued and 100 packets sent per interval,
+demonstrating recovery without the earlier persistent backlog. These sampled
+counters do not establish what the AirPods' DAC did during the wait.
+
+The user confirmed normal audio was clear and responsive in both earbuds,
+including pause/resume. Microphone decoding errors stayed zero and its packet
+drop counter did not increase. The separate USB microphone underrun counter
+rose from 26 to 29; this playback change does not establish glitch-free capture
+or resolve that independently paced path. Longer playback/calls under varying
+system and radio load remain unverified.
+
+The clean [GitHub build and tests](https://github.com/neededxd/ntpods/actions/runs/46153625335)
+passed for implementation commit `c21813f1ec22ebb8af5c01fd4c7fcc36d51bddc9`,
+and produced the complete portable Windows app. The subsequent documentation
+update does not change executable source or build configuration.
+
 See [clock matching and measurement details](CLOCK-SYNCHRONIZATION.md) for the
 design, reproducible probe command, and the limits of host-only timing.
 
