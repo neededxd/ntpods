@@ -594,6 +594,59 @@ update does not change executable source or build configuration.
 See [clock matching and measurement details](CLOCK-SYNCHRONIZATION.md) for the
 design, reproducible probe command, and the limits of host-only timing.
 
+## Automatic playback recovery after transport stalls (28 November 2026)
+
+Two later user captures exposed a limit of the non-destructive media retry.
+The 18:12-18:15 UTC capture contains repeated 4.77-4.84 second send waits. In
+the 18:34 UTC incident, individual waits were only 155 and 217 ms, but their
+cumulative service deficit exhausted the 240 ms queue: 22,032 stereo PCM
+frames were dropped (459 ms) and 21,073 pacing-allowance frames were clipped
+(439 ms). These are overlapping accounting measures, not additive delays.
+USB loss counters and the timer maximum did not increase during that incident.
+After both incidents RTP submissions resumed, but the user still heard no
+audio. An ordinary saved-pairing reconnect restored both earbuds; a bond reset
+was unnecessary. The logs establish transport starvation, not its RF cause or
+the AirPods' internal playback state.
+
+The host now watches current send waits and new loss within a two-second
+window. It requests recovery after a one-second send wait, or after both PCM
+loss and clipped allowance reach 200 ms with a recent send wait of at least
+100 ms. The loss rule has a three-second startup grace period. It is enabled
+only for authorized AAC-ELD streaming with fresh USB playback input. Normal
+short waits retain the existing readiness retry and packet-preservation path.
+
+Recovery tears down the selected peer's ACL and lets the existing saved-peer
+retry reconnect after three seconds. It retains the bond and authentication
+policy. A 15/30/60-second escalating cooldown survives stream resets; a
+sustained healthy interval clears the escalation. Stop, pairing, peer SUSPEND,
+and USB/gain boundaries cancel pending damage detections. An ACL disconnect
+that has not completed after sixty seconds requests a bounded host restart;
+this also limits repeated controller failures across process lifetimes.
+These are transport-damage heuristics, not acoustic-silence detection.
+
+Host shutdown now continues servicing BTstack's asynchronous power-off until
+OFF, with a 1.5-second fallback. Previously it requested OFF and immediately
+exited the run loop, potentially interrupting the controller teardown before
+the next host's HCI Reset. No firmware change is required.
+
+Validation: the full host self-test passed, including production recovery
+dispatch with the recorded 155/217 ms burst, successful-send retry behavior,
+packetization/decoder fixtures and Stop cancellation. The clock simulations
+also passed. Dedicated recovery tests cover the exact rolling window,
+cooldown/backoff, historical counters, warmup, dense polling, rate changes and
+clock rollover. The shutdown test uses the real BTstack HCI implementation
+and Windows run loop with a fake transport: accepted disconnect reached OFF
+in 64 ms; an unresponsive controller used BTstack's 1002 ms watchdog; the
+independent fallback completed in 1504 ms. These tests open no hardware ports.
+
+Installed at 18:44:38 UTC, with all 577 payload files verified and a rollback
+backup. Installed host SHA-256:
+`951259A1A43BAA12CAD0DF986EA7EF04F6FF30DC1190D861CFF00AFDE6BAC998`.
+The retained standalone installation and dongle firmware were unchanged.
+The initial connection encountered a remote refusal, retried using the saved
+bond, and reached playback/control readiness at 18:45:04 UTC. Physical
+automatic-recovery verification is recorded separately below when observed.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

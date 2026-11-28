@@ -24,6 +24,9 @@ void audio_slot_queue_configure(uint16_t samples_per_slot);
 void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count);
 int audio_slot_buffer_self_test(void);
 int audio_media_send_wait_self_test(void);
+int audio_auto_recovery_self_test(void);
+// True requests a bounded host restart if an automatic ACL disconnect stalls.
+bool audio_auto_recovery_poll(uint32_t now, bool usb_playback);
 
 bool check_is_streaming();
 

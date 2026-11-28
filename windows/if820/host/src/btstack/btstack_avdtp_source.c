@@ -54,6 +54,7 @@
 #include "../att_bridge.h"
 #include "../stream_recovery.h"
 #include "../media_send_wait.h"
+#include "../playback_recovery.h"
 #include "../playback_clock.h"
 #include "../playback_probe.h"
 #include "../aaceld_packetizer.h"
@@ -342,6 +343,14 @@ static struct {
     uint32_t send_wait_max, debt_peak_frames;
 } playback_stats;
 static media_send_wait_t media_send_wait;
+// Recovery backoff survives queue resets and Bluetooth reconnection.
+static playback_recovery_t automatic_recovery;
+static bool automatic_recovery_boundary = true;
+static bool automatic_disconnect_pending;
+static hci_con_handle_t automatic_disconnect_handle;
+static uint32_t automatic_disconnect_at;
+static uint64_t automatic_last_input_frames;
+static uint32_t automatic_last_input_at;
 // Indirection allows the same send-completion path to be exercised without
 // Bluetooth hardware by --self-test; normal operation uses BTstack directly.
 static uint32_t (*media_clock_ms)(void) = btstack_run_loop_get_time_ms;
@@ -577,6 +586,7 @@ static uint32_t playback_queued_frames(void) {
 
 // This can run before the BTstack clock is initialized in offline tests.
 static void playback_timeline_reset(void) {
+    automatic_recovery_boundary = true;
     playback_clock_initialized = false;
     playback_clock_rebase = false;
     playback_input_position = 0;
@@ -990,6 +1000,7 @@ bool check_is_streaming(){
 
 void set_usb_streaming(bool flag){
     if (flag == is_usb_streaming) return;
+    automatic_recovery_boundary = true;
     playback_clock_initialized = false;
     playback_probe_reset();
     if (flag){
@@ -1581,6 +1592,7 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
 
 
 static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
+    if (!host_peer_connection_allowed() || automatic_disconnect_pending) return;
     if (!stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(context))) return;
 
     // Respect the actual media channel as well as the codec packet limit.
@@ -1632,6 +1644,117 @@ static void a2dp_demo_timer_pause(a2dp_media_sending_context_t * context){
     context->codec_ready_to_send = 0;
     btstack_run_loop_remove_timer(&context->audio_timer);
 } 
+
+// Rebuild the actual Bluetooth link after severe transport damage. A successful
+// enqueue alone cannot tell us whether the AirPods resumed audible playback.
+// Keep the existing bond, connection intent and authentication refusal guard.
+static bool automatic_disconnect_peer(uint32_t now) {
+    if (!host_peer_connection_allowed() || host_peer_retry_blocked() || host_peer_pairing() ||
+        !is_streaming || !stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(&media_tracker)))
+        return false;
+    hci_connection_t *peer = hci_connection_for_bd_addr_and_type(*get_device_addr(), BD_ADDR_TYPE_ACL);
+    if (!peer || peer->state != OPEN) return false;
+    automatic_disconnect_pending = true;
+    automatic_disconnect_handle = peer->con_handle;
+    automatic_disconnect_at = now;
+    a2dp_demo_timer_stop(&media_tracker);
+    aacp_disconnect();
+    // The existing disconnection handler retries this saved peer after 3 s.
+    // Do not call the user Disconnect/Connect pair: that resets auth policy.
+    gap_disconnect(automatic_disconnect_handle);
+    return true;
+}
+
+static bool (*automatic_recovery_disconnect)(uint32_t) = automatic_disconnect_peer;
+
+static bool automatic_recovery_step(uint32_t now, bool armed, uint32_t wait_ms,
+                                    uint64_t dropped, uint64_t clipped, uint32_t rate) {
+    playback_recovery_reason_t reason = playback_recovery_observe(&automatic_recovery,
+        now, armed, wait_ms, dropped, clipped, rate);
+    if (reason == PLAYBACK_RECOVERY_NONE || !automatic_recovery_disconnect(now)) return false;
+    playback_recovery_commit(&automatic_recovery, now);
+    external_control_diagnostic("Automatic playback recovery: %s; wait=%ums dropped_frames=%llu clipped_frames=%llu; reconnecting saved AirPods",
+        reason == PLAYBACK_RECOVERY_LONG_WAIT ? "prolonged media send stall" : "audio queue exhausted after transport stalls",
+        wait_ms, (unsigned long long)dropped, (unsigned long long)clipped);
+    return true;
+}
+
+bool audio_auto_recovery_poll(uint32_t now, bool usb_playback) {
+    bool allowed = host_peer_connection_allowed() && !host_peer_retry_blocked() && !host_peer_pairing();
+    if (!allowed) automatic_disconnect_pending = false;
+    if (automatic_disconnect_pending) {
+        hci_connection_t *peer = hci_connection_for_handle(automatic_disconnect_handle);
+        if (!peer || bd_addr_cmp(peer->address, *get_device_addr()) != 0) {
+            automatic_disconnect_pending = false;
+            external_control_diagnostic("Automatic playback recovery: Bluetooth link closed; waiting for saved-peer reconnect");
+        } else if ((uint32_t)(now - automatic_disconnect_at) >= 60000u) {
+            // A restarted process loses its in-memory cooldown. Requiring a
+            // full minute here also bounds repeated broken-controller restarts.
+            automatic_disconnect_pending = false;
+            external_control_diagnostic("Automatic playback recovery: Bluetooth disconnect timed out; restarting audio host");
+            return true;
+        }
+    }
+    if (playback_stats.received != automatic_last_input_frames) {
+        automatic_last_input_frames = playback_stats.received;
+        automatic_last_input_at = now;
+    }
+    if (automatic_recovery_boundary) {
+        automatic_recovery_boundary = false;
+        playback_recovery_reset_stream(&automatic_recovery, now, playback_stats.dropped, playback_clipped_frames);
+    }
+    bool armed = allowed && !automatic_disconnect_pending && usb_playback && is_usb_streaming &&
+        cur_codec == 4 && is_streaming && !playback_priming &&
+        (uint32_t)(now - automatic_last_input_at) < 250u &&
+        stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(&media_tracker));
+    uint32_t wait_ms = media_send_wait.active ? now - media_send_wait.started_at : 0;
+    automatic_recovery_step(now, armed, wait_ms, playback_stats.dropped, playback_clipped_frames, a2dp_sample_rate());
+    return false;
+}
+
+static unsigned automatic_test_disconnects;
+static bool automatic_test_allow;
+static bool automatic_test_disconnect(uint32_t now) {
+    (void)now;
+    if (!automatic_test_allow) return false;
+    automatic_test_disconnects++;
+    return true;
+}
+
+int audio_auto_recovery_self_test(void) {
+    playback_recovery_t saved = automatic_recovery;
+    bool (*saved_disconnect)(uint32_t) = automatic_recovery_disconnect;
+    int result = 1;
+#define RECOVERY_CHECK(x) do { if (!(x)) { fprintf(stderr, "Automatic recovery integration failed at %d: %s\n", __LINE__, #x); goto done; } } while (0)
+    memset(&automatic_recovery, 0, sizeof(automatic_recovery));
+    automatic_recovery_disconnect = automatic_test_disconnect;
+    automatic_test_disconnects = 0; automatic_test_allow = true;
+    playback_recovery_reset_stream(&automatic_recovery, 0, 0, 0);
+    RECOVERY_CHECK(!automatic_recovery_step(3000, true, 0, 0, 0, 48000));
+    RECOVERY_CHECK(!automatic_recovery_step(4000, true, 155, 6624, 5618, 48000));
+    RECOVERY_CHECK(automatic_recovery_step(5000, true, 217, 22032, 21073, 48000));
+    RECOVERY_CHECK(automatic_test_disconnects == 1);
+    // A new stream preserves the cooldown, and old lifetime counters are inert.
+    playback_recovery_reset_stream(&automatic_recovery, 6000, 22032, 21073);
+    for (uint32_t now = 6000; now < 25000; now += 4)
+        RECOVERY_CHECK(!automatic_recovery_step(now, true, 0, 22032, 21073, 48000));
+    RECOVERY_CHECK(automatic_test_disconnects == 1);
+    automatic_test_allow = false;
+    RECOVERY_CHECK(!automatic_recovery_step(25000, true, 1000, 22032, 21073, 48000));
+    // Stop/SUSPEND wins over a pending recovery, even if the helper was refused.
+    RECOVERY_CHECK(!automatic_recovery_step(25004, false, 1004, 22032, 21073, 48000));
+    automatic_test_allow = true;
+    RECOVERY_CHECK(!automatic_recovery_step(25008, true, 0, 22032, 21073, 48000));
+    RECOVERY_CHECK(automatic_recovery_step(27000, true, 1000, 22032, 21073, 48000));
+    RECOVERY_CHECK(automatic_test_disconnects == 2);
+    puts("Automatic playback recovery production dispatch: burst loss, wait, cooldown, Stop: PASS");
+    result = 0;
+done:
+    automatic_recovery = saved;
+    automatic_recovery_disconnect = saved_disconnect;
+#undef RECOVERY_CHECK
+    return result;
+}
 
 
 static void dump_sbc_capability(media_codec_information_sbc_t media_codec_sbc){

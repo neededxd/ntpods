@@ -13,4 +13,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Windows companion build failed.' }
 $executable = Join-Path $project 'dist\NTPods-IF820.exe'
 & $executable --self-test
 if ($LASTEXITCODE -ne 0) { throw 'Windows companion self-test failed.' }
+& (Join-Path $project 'tests\run-playback-recovery-tests.cmd')
+if ($LASTEXITCODE -ne 0) { throw 'Automatic playback recovery tests failed.' }
+& (Join-Path $project 'tests\run-host-shutdown-tests.cmd') (Join-Path $build 'Release\btstack.lib')
+if ($LASTEXITCODE -ne 0) { throw 'Graceful Bluetooth shutdown tests failed.' }
 Get-FileHash -Algorithm SHA256 -LiteralPath $executable

@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#ifndef NTPODS_PLAYBACK_RECOVERY_H
+#define NTPODS_PLAYBACK_RECOVERY_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define PLAYBACK_RECOVERY_WINDOW_MS 2000u
+#define PLAYBACK_RECOVERY_WARMUP_MS 3000u
+#define PLAYBACK_RECOVERY_LONG_WAIT_MS 1000u
+#define PLAYBACK_RECOVERY_RECENT_WAIT_MS 100u
+#define PLAYBACK_RECOVERY_HEALTHY_MS 120000u
+#define PLAYBACK_RECOVERY_HISTORY (PLAYBACK_RECOVERY_WINDOW_MS + 1u)
+
+typedef enum {
+    PLAYBACK_RECOVERY_NONE = 0,
+    PLAYBACK_RECOVERY_LONG_WAIT,
+    PLAYBACK_RECOVERY_LOSS
+} playback_recovery_reason_t;
+
+typedef struct {
+    uint32_t at, dropped, clipped;
+} playback_recovery_damage_t;
+
+// Zero-initialize before first use. Times use one wrapping monotonic ms clock;
+// dropped/clipped are separate cumulative stereo-frame counters, never bytes.
+// One bucket per millisecond makes the inclusive 2 s window exact and bounded
+// regardless of polling cadence. Only ticks with damage allocate a bucket.
+typedef struct {
+    playback_recovery_damage_t damage[PLAYBACK_RECOVERY_HISTORY];
+    uint64_t last_dropped, last_clipped, window_dropped, window_clipped;
+    uint32_t stream_started_at, last_wait_at, healthy_since, sample_rate;
+    uint32_t cooldown_started_at, cooldown_ms;
+    unsigned damage_head, damage_count, backoff_step;
+    bool initialized, armed, recent_wait, cooldown_active;
+    playback_recovery_reason_t pending_reason;
+} playback_recovery_t;
+
+static inline void playback_recovery_clear_damage(playback_recovery_t *guard) {
+    guard->damage_head = guard->damage_count = 0;
+    guard->window_dropped = guard->window_clipped = 0;
+}
+
+// A real START, gain boundary, peer SUSPEND or USB stop cancels stale evidence
+// and pending requests, while preserving the cooldown/backoff across streams.
+// Explicit reset establishes warmup now; its next armed observe does not move
+// that origin. An intervening disarmed observe establishes a later rearm edge.
+static inline void playback_recovery_reset_stream(playback_recovery_t *guard,
+                                                  uint32_t now, uint64_t dropped,
+                                                  uint64_t clipped) {
+    playback_recovery_clear_damage(guard);
+    guard->last_dropped = dropped;
+    guard->last_clipped = clipped;
+    guard->stream_started_at = guard->healthy_since = now;
+    guard->last_wait_at = 0;
+    guard->sample_rate = 0;
+    guard->recent_wait = false;
+    guard->pending_reason = PLAYBACK_RECOVERY_NONE;
+    guard->initialized = guard->armed = true;
+}
+
+static inline bool playback_recovery_cooldown_ready(playback_recovery_t *guard,
+                                                    uint32_t now) {
+    if (guard->cooldown_active &&
+        (uint32_t)(now - guard->cooldown_started_at) >= guard->cooldown_ms)
+        guard->cooldown_active = false;
+    return !guard->cooldown_active;
+}
+
+static inline void playback_recovery_expire_damage(playback_recovery_t *guard,
+                                                  uint32_t now) {
+    // Amortized O(expired entries), not a scan of the history on every poll.
+    while (guard->damage_count) {
+        const playback_recovery_damage_t *entry = &guard->damage[guard->damage_head];
+        if ((uint32_t)(now - entry->at) <= PLAYBACK_RECOVERY_WINDOW_MS) break;
+        guard->window_dropped -= entry->dropped;
+        guard->window_clipped -= entry->clipped;
+        guard->damage_head = (guard->damage_head + 1u) % PLAYBACK_RECOVERY_HISTORY;
+        guard->damage_count--;
+    }
+}
+
+static inline void playback_recovery_add_damage(playback_recovery_t *guard,
+                                               uint32_t now, uint64_t dropped,
+                                               uint64_t clipped, uint32_t threshold) {
+    if (!dropped && !clipped) return;
+    unsigned index;
+    if (guard->damage_count &&
+        guard->damage[(guard->damage_head + guard->damage_count - 1u) % PLAYBACK_RECOVERY_HISTORY].at == now) {
+        index = (guard->damage_head + guard->damage_count - 1u) % PLAYBACK_RECOVERY_HISTORY;
+    } else {
+        // Expiration has run first: at most 2001 distinct ms can be retained.
+        index = (guard->damage_head + guard->damage_count) % PLAYBACK_RECOVERY_HISTORY;
+        guard->damage[index].at = now;
+        guard->damage[index].dropped = guard->damage[index].clipped = 0;
+        guard->damage_count++;
+    }
+    playback_recovery_damage_t *entry = &guard->damage[index];
+    guard->window_dropped -= entry->dropped;
+    guard->window_clipped -= entry->clipped;
+    // Per-ms values need not exceed the threshold. Saturating before addition
+    // also handles huge cumulative-counter deltas without arithmetic overflow.
+    uint32_t drop_room = threshold - entry->dropped;
+    uint32_t clip_room = threshold - entry->clipped;
+    entry->dropped += dropped >= drop_room ? drop_room : (uint32_t)dropped;
+    entry->clipped += clipped >= clip_room ? clip_room : (uint32_t)clipped;
+    guard->window_dropped += entry->dropped;
+    guard->window_clipped += entry->clipped;
+}
+
+// Observe never commits a recovery. It latches a reason through cooldown and
+// transiently restored sends, returning it once cooldown permits. The caller
+// must still verify the stream and ability to recover, then commit only when
+// actually initiating its disconnect. Ordinary short CAN_SEND waits are safe.
+static inline playback_recovery_reason_t playback_recovery_observe(
+        playback_recovery_t *guard, uint32_t now, bool armed, uint32_t pending_wait_ms,
+        uint64_t dropped, uint64_t clipped, uint32_t sample_rate) {
+    if (!guard->initialized || !armed || !guard->armed ||
+        dropped < guard->last_dropped || clipped < guard->last_clipped ||
+        (guard->sample_rate && guard->sample_rate != sample_rate)) {
+        playback_recovery_reset_stream(guard, now, dropped, clipped);
+    }
+    guard->armed = armed;
+    playback_recovery_cooldown_ready(guard, now);
+    if (!armed) return PLAYBACK_RECOVERY_NONE;
+    guard->sample_rate = sample_rate;
+
+    uint64_t new_dropped = dropped - guard->last_dropped;
+    uint64_t new_clipped = clipped - guard->last_clipped;
+    guard->last_dropped = dropped;
+    guard->last_clipped = clipped;
+    playback_recovery_expire_damage(guard, now);
+    if (guard->recent_wait &&
+        (uint32_t)(now - guard->last_wait_at) > PLAYBACK_RECOVERY_WINDOW_MS)
+        guard->recent_wait = false;
+    if (pending_wait_ms >= PLAYBACK_RECOVERY_RECENT_WAIT_MS) {
+        guard->last_wait_at = now;
+        guard->recent_wait = true;
+    }
+
+    if (pending_wait_ms >= PLAYBACK_RECOVERY_RECENT_WAIT_MS || new_dropped || new_clipped)
+        guard->healthy_since = now;
+    else if ((uint32_t)(now - guard->healthy_since) >= PLAYBACK_RECOVERY_HEALTHY_MS)
+        guard->backoff_step = 0;
+
+    // A lost current send is actionable even during startup. The loss trigger
+    // excludes the first 3 s and never counts damage observed during warmup.
+    if (pending_wait_ms >= PLAYBACK_RECOVERY_LONG_WAIT_MS)
+        guard->pending_reason = PLAYBACK_RECOVERY_LONG_WAIT;
+    if (sample_rate && (uint32_t)(now - guard->stream_started_at) >= PLAYBACK_RECOVERY_WARMUP_MS) {
+        uint32_t threshold = (uint32_t)(((uint64_t)sample_rate + 4u) / 5u); // ceil(200 ms)
+        playback_recovery_add_damage(guard, now, new_dropped, new_clipped, threshold);
+        if (guard->pending_reason == PLAYBACK_RECOVERY_NONE && guard->recent_wait &&
+            guard->window_dropped >= threshold && guard->window_clipped >= threshold)
+            guard->pending_reason = PLAYBACK_RECOVERY_LOSS;
+    }
+    return guard->cooldown_active ? PLAYBACK_RECOVERY_NONE : guard->pending_reason;
+}
+
+// Call before resetting the stream boundary, and only after the recovery action
+// was accepted. Merely returning a reason or a failed callback never backs off.
+static inline void playback_recovery_commit(playback_recovery_t *guard, uint32_t now) {
+    if (!guard->armed || guard->pending_reason == PLAYBACK_RECOVERY_NONE ||
+        !playback_recovery_cooldown_ready(guard, now)) return;
+    guard->cooldown_ms = guard->backoff_step == 0 ? 15000u :
+        (guard->backoff_step == 1 ? 30000u : 60000u);
+    if (guard->backoff_step < 2) guard->backoff_step++;
+    guard->cooldown_started_at = now;
+    guard->cooldown_active = true;
+    guard->pending_reason = PLAYBACK_RECOVERY_NONE;
+    guard->recent_wait = false;
+    guard->healthy_since = now;
+    playback_recovery_clear_damage(guard);
+}
+
+#endif

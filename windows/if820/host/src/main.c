@@ -23,6 +23,7 @@
 #include "ntpods_protocol.h"
 #include "volume_sync.h"
 #include "heart_rate.h"
+#include "host_shutdown.h"
 #include "external_control.h"
 #include "att_bridge.h"
 #include "btstack/btstack_hci.h"
@@ -50,6 +51,7 @@ static unsigned command_head,command_count;
 static volatile LONG input_quit;
 static DWORD startup_time;
 static bool controller_started;
+static host_shutdown_t shutdown_state;
 extern bool host_hci_transport_failed(void);
 #define SETUP_LOG(...) do { printf(__VA_ARGS__); external_control_diagnostic(__VA_ARGS__); } while(0)
 // Diagnose controller/link setup without dumping audio, link keys or payloads.
@@ -83,6 +85,7 @@ static void status(void){
  host_peer_auth_error(),host_peer_retry_blocked()?"true":"false",host_peer_pairing()?"true":"false",host_peer_pairing_timed_out()?"true":"false",external_control_diagnostic_drops());
 }
 static bool set_volume_profile(uint8_t mode,uint32_t nonce){
+ if(shutdown_requested)return false;
  uint8_t data[8]={1,mode,0,0};little_endian_store_32(data,4,nonce);return audio_bridge_send(7,data,sizeof(data));
 }
 static void volume_event(const char *origin,uint8_t volume,uint32_t epoch,uint32_t sequence,const char *phase,bool muted){
@@ -112,10 +115,39 @@ static void handle_command(const char *line){
  default:break;
  }
 }
-static DWORD WINAPI read_commands(void *arg){(void)arg;char line[NTPODS_COMMAND_MAX];unsigned used=0;bool overflow=false;int ch;while((ch=getchar())!=EOF){if(ch=='\r')continue;if(ch=='\n'){if(!overflow&&used){line[used]=0;EnterCriticalSection(&input_lock);if(command_count<32){strcpy(commands[(command_head+command_count)%32],line);command_count++;}else InterlockedExchange(&input_quit,1);LeaveCriticalSection(&input_lock);}else if(overflow)InterlockedExchange(&input_quit,1);used=0;overflow=false;continue;}if(used<sizeof(line)-1)line[used++]=(char)ch;else overflow=true;}InterlockedExchange(&input_quit,1);return 0;}
-static void hci_handler(uint8_t packet_type,uint16_t channel,uint8_t *packet,uint16_t size){(void)channel;(void)size;if(packet_type!=HCI_EVENT_PACKET)return;if(hci_event_packet_get_type(packet)==BTSTACK_EVENT_STATE){uint8_t state=btstack_event_state_get_state(packet);hci_ready=state==HCI_STATE_WORKING;if(hci_ready)controller_started=true;if(state==HCI_STATE_OFF&&shutdown_requested)btstack_run_loop_trigger_exit();status();}}
+static DWORD WINAPI read_commands(void *arg){(void)arg;char line[NTPODS_COMMAND_MAX];unsigned used=0;bool overflow=false;int ch;while(!InterlockedCompareExchange(&input_quit,0,0)&&(ch=getchar())!=EOF){if(ch=='\r')continue;if(ch=='\n'){if(!overflow&&used){line[used]=0;EnterCriticalSection(&input_lock);if(command_count<32){strcpy(commands[(command_head+command_count)%32],line);command_count++;}else InterlockedExchange(&input_quit,1);LeaveCriticalSection(&input_lock);}else if(overflow)InterlockedExchange(&input_quit,1);used=0;overflow=false;continue;}if(used<sizeof(line)-1)line[used++]=(char)ch;else overflow=true;}InterlockedExchange(&input_quit,1);return 0;}
+static void shutdown_stop_work(void){
+ external_control_diagnostic("Bluetooth shutdown requested; waiting for controller OFF");
+ InterlockedExchange(&input_quit,1);if(input_thread)CancelSynchronousIo(input_thread);
+ playback_active=false;mic_active=false;mic_desired=false;set_usb_streaming(false);
+ // Cancels peer retry/inquiry, AACP/ATT activity and the media timer before
+ // requesting OFF. Do this once; repeated power-off calls cancel BTstack's
+ // internal HALTING watchdog instead of giving it time to finish.
+ a2dp_source_disconnect_peer();
+ audio_bridge_discard_playback();
+}
+static void shutdown_power_off(void){hci_power_control(HCI_POWER_OFF);}
+static void shutdown_finish(bool timed_out){
+ external_control_diagnostic(timed_out?"Bluetooth shutdown deadline reached; closing transport":"Bluetooth shutdown complete (controller OFF)");
+ btstack_run_loop_trigger_exit();
+ // The Windows loop may still enter its handle wait after processing a timer.
+ // Wake it even if OFF/timeout removed the last pending timer or serial source.
+ btstack_run_loop_poll_data_sources_from_irq();
+}
+static const host_shutdown_ops_t shutdown_ops={shutdown_stop_work,shutdown_power_off,shutdown_finish};
+static void service_shutdown(btstack_timer_source_t *timer){
+ host_shutdown_begin(&shutdown_state,btstack_run_loop_get_time_ms(),&shutdown_ops);
+ host_shutdown_poll(&shutdown_state,btstack_run_loop_get_time_ms(),hci_get_state()==HCI_STATE_OFF,&shutdown_ops);
+ if(!shutdown_state.finished){btstack_run_loop_set_timer(timer,4);btstack_run_loop_add_timer(timer);}
+}
+static void hci_handler(uint8_t packet_type,uint16_t channel,uint8_t *packet,uint16_t size){(void)channel;(void)size;if(packet_type!=HCI_EVENT_PACKET)return;if(hci_event_packet_get_type(packet)==BTSTACK_EVENT_STATE){uint8_t state=btstack_event_state_get_state(packet);hci_ready=state==HCI_STATE_WORKING;if(hci_ready)controller_started=true;host_shutdown_poll(&shutdown_state,btstack_run_loop_get_time_ms(),state==HCI_STATE_OFF,&shutdown_ops);status();}}
 static BOOL WINAPI control_handler(DWORD type){if(type==CTRL_C_EVENT||type==CTRL_CLOSE_EVENT||type==CTRL_BREAK_EVENT){InterlockedExchange(&input_quit,1);return TRUE;}return FALSE;}
 static void poll_main(btstack_timer_source_t *timer){
+ if(!shutdown_requested&&(host_hci_transport_failed()||(!controller_started && GetTickCount()-startup_time>20000))){
+  external_control_printf("@NTPODS {\"event\":\"error\",\"error\":\"Bluetooth controller unavailable. Check the HCI port and dongle firmware.\"}\n");shutdown_requested=true;
+ }
+ if(InterlockedCompareExchange(&input_quit,0,0)||!audio_bridge_alive())shutdown_requested=true;
+ if(shutdown_requested){service_shutdown(timer);return;}
  heart_rate_poll(btstack_run_loop_get_time_ms());
  host_peer_poll(btstack_run_loop_get_time_ms(),aacp_session_ready());
  bridge_frame frame;for(unsigned i=0;i<64&&audio_bridge_pop(&frame);i++){
@@ -128,14 +160,11 @@ static void poll_main(btstack_timer_source_t *timer){
    if(playback_active||mic_active) SETUP_LOG("[USB] mic_underruns=%u playback_drops=%u uart_overruns=%u mic_drops=%u\n",little_endian_read_32(frame.data,0),little_endian_read_32(frame.data,4),little_endian_read_32(frame.data,8),little_endian_read_32(frame.data,12));
   }
  }
- char line[NTPODS_COMMAND_MAX];bool have;unsigned handled=0;do{EnterCriticalSection(&input_lock);have=command_count!=0;if(have){strcpy(line,commands[command_head]);command_head=(command_head+1)%32;command_count--;}LeaveCriticalSection(&input_lock);if(have)handle_command(line);}while(have&&++handled<4);
+ char line[NTPODS_COMMAND_MAX];bool have;unsigned handled=0;do{EnterCriticalSection(&input_lock);have=command_count!=0;if(have){strcpy(line,commands[command_head]);command_head=(command_head+1)%32;command_count--;}LeaveCriticalSection(&input_lock);if(have)handle_command(line);}while(!shutdown_requested&&have&&++handled<4);
+ if(!shutdown_requested&&audio_auto_recovery_poll(btstack_run_loop_get_time_ms(),playback_active))shutdown_requested=true;
+ if(shutdown_requested){service_shutdown(timer);return;}
  volume_sync_poll(btstack_run_loop_get_time_ms());
  if(++status_ticks>=250){status_ticks=0;status();}
- if(host_hci_transport_failed()||(!controller_started && GetTickCount()-startup_time>20000)){
-  external_control_printf("@NTPODS {\"event\":\"error\",\"error\":\"Bluetooth controller unavailable. Check the HCI port and dongle firmware.\"}\n");shutdown_requested=true;
- }
- if(InterlockedCompareExchange(&input_quit,0,0)||!audio_bridge_alive())shutdown_requested=true;
- if(shutdown_requested){aacp_disconnect();hci_power_control(HCI_POWER_OFF);btstack_run_loop_trigger_exit();return;}
  btstack_run_loop_set_timer(timer,4);btstack_run_loop_add_timer(timer);
 }
 static int codec_self_test(void){
@@ -178,6 +207,7 @@ int main(int argc,char **argv){
   if(!result)result=codec_self_test();
   if(!result)result=aaceld_packetizer_self_test();
   if(!result)result=audio_media_send_wait_self_test();
+  if(!result)result=audio_auto_recovery_self_test();
   if(!result)result=playback_probe_self_test();
   if(!result)result=if820_chipset_self_test();
   if(!result)result=aacp_self_test();
@@ -213,5 +243,5 @@ int main(int argc,char **argv){
  external_control_diagnostic("IF820 companion started (%s)",idle?"waiting for connection command":"automatic connection");
  const volume_sync_ops volume_ops={bt_volume_send_remote,set_volume_profile,NULL,volume_event,volume_boundary};volume_sync_init(&volume_ops);
  heart_rate_init(aacp_send_control);audio_slot_queue_init();input_thread=CreateThread(NULL,0,read_commands,NULL,0,NULL);if(!input_thread){external_control_stop();audio_bridge_close();return 5;}startup_time=GetTickCount();btstack_run_loop_set_timer_handler(&main_timer,poll_main);btstack_run_loop_set_timer(&main_timer,4);btstack_run_loop_add_timer(&main_timer);btstack_main(0,NULL);btstack_run_loop_execute();
- audio_bridge_close();hci_close();btstack_tlv_windows_deinit(&tlv);external_control_stop();CancelSynchronousIo(input_thread);WaitForSingleObject(input_thread,1000);CloseHandle(input_thread);DeleteCriticalSection(&input_lock);timeEndPeriod(1);return 0;
+ hci_close();audio_bridge_close();btstack_tlv_windows_deinit(&tlv);external_control_stop();CancelSynchronousIo(input_thread);WaitForSingleObject(input_thread,1000);CloseHandle(input_thread);DeleteCriticalSection(&input_lock);timeEndPeriod(1);return 0;
 }
