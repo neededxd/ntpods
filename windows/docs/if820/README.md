@@ -6,6 +6,10 @@ Development is in [neededxd/ntpods](https://github.com/neededxd/ntpods), on bran
 
 The IF820 path uses the existing USB audio/serial bridge and Windows' built-in drivers. It does not need the NTPods kernel driver, Windows test-signing mode, or a Secure Boot change. The original Windows Bluetooth path remains available and retains its existing driver requirements.
 
+AAC-ELD playback now uses source-clock pacing and a 30 ms initial host buffer.
+See [playback latency and the software timing probe](CLOCK-SYNCHRONIZATION.md)
+for measured results, testing instructions, and what can be measured without a microphone.
+
 ## Open the app
 
 1. Connect the already-flashed IF820 dongle and keep the paired AirPods nearby.

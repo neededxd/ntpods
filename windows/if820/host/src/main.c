@@ -17,6 +17,7 @@
 #include "btstack_tlv_windows.h"
 #include "classic/btstack_link_key_db_tlv.h"
 #include "audio_bridge.h"
+#include "playback_probe.h"
 #include "compat.h"
 #include "if820_chipset.h"
 #include "ntpods_protocol.h"
@@ -122,7 +123,10 @@ static void poll_main(btstack_timer_source_t *timer){
   if(frame.type==1){if(playback_active&&volume_sync_playback_allowed())audio_slot_push_samples((const int16_t*)frame.data,frame.size/4);}
   else if(frame.type==3){bool play=frame.data[0]!=0,mic=frame.data[1]!=0;playback_active=play;set_usb_streaming(play);if(mic!=mic_active){mic_active=mic;update_microphone();}status();}
   else if(frame.type==8)volume_sync_profile_status(frame.data,frame.size,btstack_run_loop_get_time_ms());
-  else if(frame.type==6 && (playback_active||mic_active)) SETUP_LOG("[USB] mic_underruns=%u playback_drops=%u uart_overruns=%u mic_drops=%u\n",little_endian_read_32(frame.data,0),little_endian_read_32(frame.data,4),little_endian_read_32(frame.data,8),little_endian_read_32(frame.data,12));
+  else if(frame.type==6) {
+   audio_playback_usb_loss_counter(little_endian_read_32(frame.data,4));
+   if(playback_active||mic_active) SETUP_LOG("[USB] mic_underruns=%u playback_drops=%u uart_overruns=%u mic_drops=%u\n",little_endian_read_32(frame.data,0),little_endian_read_32(frame.data,4),little_endian_read_32(frame.data,8),little_endian_read_32(frame.data,12));
+  }
  }
  char line[NTPODS_COMMAND_MAX];bool have;unsigned handled=0;do{EnterCriticalSection(&input_lock);have=command_count!=0;if(have){strcpy(line,commands[command_head]);command_head=(command_head+1)%32;command_count--;}LeaveCriticalSection(&input_lock);if(have)handle_command(line);}while(have&&++handled<4);
  volume_sync_poll(btstack_run_loop_get_time_ms());
@@ -174,6 +178,7 @@ int main(int argc,char **argv){
   if(!result)result=codec_self_test();
   if(!result)result=aaceld_packetizer_self_test();
   if(!result)result=audio_media_send_wait_self_test();
+  if(!result)result=playback_probe_self_test();
   if(!result)result=if820_chipset_self_test();
   if(!result)result=aacp_self_test();
   if(!result)result=heart_rate_self_test();

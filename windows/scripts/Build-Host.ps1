@@ -11,4 +11,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Host configuration failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Host build failed.' }
 & (Join-Path $output 'NTPods-IF820.exe') --self-test
 if ($LASTEXITCODE -ne 0) { throw 'Host self-test failed.' }
+& (Join-Path $project 'if820\tests\run-playback-clock-tests.cmd')
+if ($LASTEXITCODE -ne 0) { throw 'Playback clock simulation failed.' }
 Get-FileHash -LiteralPath (Join-Path $output 'NTPods-IF820.exe') -Algorithm SHA256

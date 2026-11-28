@@ -54,6 +54,8 @@
 #include "../att_bridge.h"
 #include "../stream_recovery.h"
 #include "../media_send_wait.h"
+#include "../playback_clock.h"
+#include "../playback_probe.h"
 #include "../aaceld_packetizer.h"
 #include "../volume_sync.h"
 #include "../external_control.h"
@@ -337,6 +339,7 @@ static struct {
     uint64_t received, consumed, dropped, underrun, priming;
     uint64_t paused_discarded, start_discarded, bridge_start_discarded;
     uint32_t sent, send_errors, timer_gap_max, report_at, report_until;
+    uint32_t send_wait_max, debt_peak_frames;
 } playback_stats;
 static media_send_wait_t media_send_wait;
 // Indirection allows the same send-completion path to be exercised without
@@ -348,6 +351,7 @@ static uint8_t (*media_send_rtp)(uint16_t, uint8_t, uint8_t, uint32_t, uint8_t *
 // separately from the RTP payload: a guessed average size is not an MTU bound.
 static uint8_t aaceld_pending_unit[1536];
 static uint16_t aaceld_pending_size;
+static unsigned aaceld_frames_per_packet = 1;
 static uint8_t media_last_send_status;
 static bool media_send_failure_reported;
 static void aaceld_pending_reset(void) { aaceld_pending_size = 0; }
@@ -498,6 +502,8 @@ static void a2dp_demo_send_media_packet(void) {
 // --- Slot queue audio buffer ---
 typedef struct {
     int16_t data[AUDIO_SLOT_MAX_INT16];
+    uint64_t input_frame_start;
+    uint16_t input_frames;
 } audio_slot_t;
 
 static audio_slot_t slot_pool[AUDIO_SLOT_COUNT_MAX];
@@ -513,6 +519,17 @@ static uint16_t slot_frame_int16  = AUDIO_SLOT_MAX_INT16; // set per codec
 
 static bool is_usb_streaming = false;
 static bool playback_priming = true;
+static playback_clock_t playback_clock;
+static audio_bridge_playback_stats_t playback_bridge_stats;
+static bool playback_clock_initialized;
+static bool playback_clock_rebase;
+static bool playback_clock_frozen;
+static uint32_t playback_clock_freeze_until;
+static uint64_t playback_clipped_frames;
+static uint64_t playback_input_position;
+static unsigned playback_target_ms = AUDIO_PLAYBACK_PREFILL_MS;
+static uint32_t playback_usb_drops;
+static bool playback_usb_drops_seen;
 static bool have_ldac_codec_capabilities = false;
 static bool have_aaceld_codec_capabilities = false;
 bd_addr_t cur_active_device;
@@ -553,7 +570,72 @@ static bool media_event_is_current(uint16_t avdtp_cid, uint8_t local_seid) {
     return avdtp_cid == media_tracker.avdtp_cid && local_seid == media_tracker.local_seid;
 }
 
+static uint32_t playback_queued_frames(void) {
+    return queue_get_level(&ready_queue) * (slot_frame_int16 / 2)
+        + (filling_slot_valid ? filling_offset / 2 : 0);
+}
+
+// This can run before the BTstack clock is initialized in offline tests.
+static void playback_timeline_reset(void) {
+    playback_clock_initialized = false;
+    playback_clock_rebase = false;
+    playback_input_position = 0;
+    playback_clock_freeze_until = 0;
+    playback_clock_frozen = false;
+    memset(&playback_bridge_stats, 0, sizeof(playback_bridge_stats));
+    playback_probe_reset();
+}
+
+void audio_playback_usb_loss_counter(uint32_t drops) {
+    if (playback_usb_drops_seen && drops != playback_usb_drops) playback_clock_rebase = true;
+    playback_usb_drops = drops;
+    playback_usb_drops_seen = true;
+}
+
+static uint64_t playback_sample_allowance(uint32_t now, uint32_t elapsed) {
+    audio_bridge_playback_stats_t observed = {0};
+    bool bridge_ready = audio_bridge_get_playback_stats(&observed);
+    if (!playback_clock_initialized) {
+        playback_clock_reset(&playback_clock, now - elapsed, a2dp_sample_rate(),
+            a2dp_sample_rate() * playback_target_ms / 1000);
+        playback_bridge_stats = observed;
+        playback_clock_initialized = true;
+    }
+    bool loss = bridge_ready && (observed.generation != playback_bridge_stats.generation ||
+        observed.received_frames < playback_bridge_stats.received_frames ||
+        observed.rx_evictions != playback_bridge_stats.rx_evictions ||
+        observed.playback_discarded_frames != playback_bridge_stats.playback_discarded_frames ||
+        observed.sequence_gap_events != playback_bridge_stats.sequence_gap_events);
+    if (loss || playback_clock_rebase) {
+        // Exclude the damaged interval. Keep accumulated fractional pacing;
+        // ordinary packet jitter must not repeatedly erase the rate window.
+        playback_clock_discontinuity(&playback_clock, now - elapsed, !loss);
+        playback_clock_freeze_until = now + 1000;
+        playback_clock_frozen = true;
+        playback_clock_rebase = false;
+    } else if (bridge_ready && observed.received_frames > playback_bridge_stats.received_frames &&
+               observed.qpc_frequency && observed.now_qpc >= observed.received_qpc) {
+        uint64_t age_ticks = observed.now_qpc - observed.received_qpc;
+        uint64_t age_ms = age_ticks / observed.qpc_frequency * 1000u +
+            age_ticks % observed.qpc_frequency * 1000u / observed.qpc_frequency;
+        if (age_ms < 1000) {
+            playback_clock_observe_input(&playback_clock, now - (uint32_t)age_ms,
+                observed.received_frames - playback_bridge_stats.received_frames);
+        }
+    }
+    playback_bridge_stats = observed;
+    playback_clock_set_target(&playback_clock, a2dp_sample_rate() * playback_target_ms / 1000);
+    if (playback_clock_frozen && (int32_t)(now - playback_clock_freeze_until) >= 0) playback_clock_frozen = false;
+    bool congested = media_send_wait.active && now - media_send_wait.started_at >= 100;
+    bool learning = bridge_ready && is_usb_streaming && !playback_priming && !congested &&
+        !playback_clock_frozen;
+    return playback_clock_tick(&playback_clock, now,
+        playback_queued_frames() + observed.queued_frames, learning);
+}
+
 void audio_slot_queue_init(void) {
+    playback_timeline_reset();
+    playback_target_ms = cur_codec == 4 ? AUDIO_PLAYBACK_PREFILL_MS : 60u;
     active_slot_count = AUDIO_SLOT_COUNT_SBC;  // default
     queue_init(&free_queue,  sizeof(uint8_t), AUDIO_SLOT_COUNT_MAX);
     queue_init(&ready_queue, sizeof(uint8_t), AUDIO_SLOT_COUNT_MAX);
@@ -598,6 +680,7 @@ void audio_playback_gain_boundary(void){
     media_send_wait_reset(&media_send_wait);
     aaceld_pending_reset();
     playback_priming=true;
+    playback_timeline_reset();
 }
 
 // A new accepted Bluetooth START must begin with current PCM. Buffering while
@@ -605,13 +688,15 @@ void audio_playback_gain_boundary(void){
 // delay in place indefinitely. Repeated START notifications are not boundaries.
 static bool audio_playback_prepare_start(bool already_streaming){
     if (already_streaming) return false;
+    playback_target_ms = cur_codec == 4 ? AUDIO_PLAYBACK_PREFILL_MS : 60u;
+    playback_timeline_reset();
     uint32_t buffered = queue_get_level(&ready_queue) * (slot_frame_int16 / 2)
                       + (filling_slot_valid ? filling_offset / 2 : 0);
     uint32_t bridge_buffered = audio_bridge_discard_playback();
     playback_stats.start_discarded += buffered;
     playback_stats.bridge_start_discarded += bridge_buffered;
-    printf("[PLAY] start boundary: queued_discard=%u bridge_discard=%u prefill=%ums\n", buffered, bridge_buffered, AUDIO_PLAYBACK_PREFILL_MS);
-    external_control_diagnostic("PLAY start boundary: queued_discard=%u bridge_discard=%u prefill=%ums", buffered, bridge_buffered, AUDIO_PLAYBACK_PREFILL_MS);
+    printf("[PLAY] start boundary: queued_discard=%u bridge_discard=%u prefill=%ums\n", buffered, bridge_buffered, playback_target_ms);
+    external_control_diagnostic("PLAY start boundary: queued_discard=%u bridge_discard=%u prefill=%ums", buffered, bridge_buffered, playback_target_ms);
     audio_slot_queue_configure(slot_frame_int16 / 2);
     playback_priming = true;
     aaceld_pending_reset();
@@ -633,10 +718,14 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
         if (!filling_slot_valid) {
             if (!queue_try_remove(&free_queue, &filling_slot_idx)) {
                 playback_stats.dropped += remaining / 2;
+                playback_clock_rebase = true;
+                playback_input_position += remaining / 2;
                 return; // no free slots, drop samples
             }
             filling_slot_valid = true;
             filling_offset = 0;
+            slot_pool[filling_slot_idx].input_frame_start = playback_input_position;
+            slot_pool[filling_slot_idx].input_frames = 0;
         }
 
         // Copy as much as fits into the current slot
@@ -644,6 +733,9 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
         uint16_t to_copy = (remaining < space) ? remaining : space;
         memcpy(&slot_pool[filling_slot_idx].data[filling_offset],
                &src[src_offset], to_copy * sizeof(int16_t));
+        playback_probe_receive(&src[src_offset], to_copy / 2, playback_input_position);
+        playback_input_position += to_copy / 2;
+        slot_pool[filling_slot_idx].input_frames += to_copy / 2;
         filling_offset += to_copy;
         src_offset += to_copy;
         remaining -= to_copy;
@@ -652,6 +744,7 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
         if (filling_offset >= slot_frame_int16) {
             if (!queue_try_add(&ready_queue, &filling_slot_idx)) {
                 playback_stats.dropped += slot_frame_int16 / 2;
+                playback_clock_rebase = true;
                 // Ready queue full, return slot to free (drop data)
                 queue_try_add(&free_queue, &filling_slot_idx);
             }
@@ -664,7 +757,7 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
 // BT-side helpers: pop a ready slot or get a silence slot
 static bool audio_slot_pop(uint8_t *slot_idx) {
     unsigned frame_samples = slot_frame_int16 / 2;
-    unsigned target_slots = ((unsigned)a2dp_sample_rate() * AUDIO_PLAYBACK_PREFILL_MS / 1000 + frame_samples - 1) / frame_samples;
+    unsigned target_slots = ((unsigned)a2dp_sample_rate() * playback_target_ms / 1000 + frame_samples - 1) / frame_samples;
     if (target_slots >= active_slot_count) target_slots = active_slot_count - 1;
     if (!is_usb_streaming || queue_get_level(&ready_queue) >= target_slots) playback_priming = false;
     if (!playback_priming && queue_try_remove(&ready_queue, slot_idx)) {
@@ -676,11 +769,18 @@ static bool audio_slot_pop(uint8_t *slot_idx) {
         else {
             playback_stats.underrun += frame_samples;
             playback_priming = true;
+            playback_clock_rebase = true;
+            if (playback_target_ms < 60) {
+                playback_target_ms += 10;
+                external_control_diagnostic("PLAY jitter fallback: target_ms=%u after underrun", playback_target_ms);
+            }
         }
     }
     // No data ready — produce silence
     if (queue_try_remove(&free_queue, slot_idx)) {
         memset(slot_pool[*slot_idx].data, 0, slot_frame_int16 * sizeof(int16_t));
+        slot_pool[*slot_idx].input_frame_start = UINT64_MAX;
+        slot_pool[*slot_idx].input_frames = 0;
         return true;
     }
     return false;
@@ -701,6 +801,8 @@ int audio_slot_buffer_self_test(void){
     const unsigned prefill_frames = AUDIO_PLAYBACK_PREFILL_MS / 10;
     bool was_streaming = is_streaming, was_usb_streaming = is_usb_streaming;
     bool was_priming = playback_priming;
+    int saved_codec = cur_codec;
+    cur_codec = 4;
     audio_slot_queue_init();
     audio_slot_queue_configure_with_count(480, AUDIO_SLOT_COUNT_ELD);
     memset(&playback_stats, 0, sizeof(playback_stats));
@@ -716,8 +818,8 @@ int audio_slot_buffer_self_test(void){
     btstack_assert(audio_playback_prepare_start(false) && playback_priming);
     is_streaming = true;
     memset(&playback_stats, 0, sizeof(playback_stats));
-    // Five frames remain queued while the six-frame (60 ms) prefill builds.
-    btstack_assert(prefill_frames==6);
+    // Prefill is an explicit threshold, independent of the 240 ms capacity.
+    btstack_assert(prefill_frames >= 2 && prefill_frames <= 6);
     for (unsigned frame=1; frame<prefill_frames; frame++){
         for (unsigned i=0;i<960;i++) pcm[i]=(int16_t)frame;
         audio_slot_push_samples(pcm,480);
@@ -738,6 +840,7 @@ int audio_slot_buffer_self_test(void){
     // A real underrun is counted once, then returns to the prefill state.
     btstack_assert(audio_slot_pop(&slot)); audio_slot_release(slot);
     btstack_assert(playback_stats.underrun==480 && playback_priming);
+    btstack_assert(playback_target_ms == AUDIO_PLAYBACK_PREFILL_MS + 10);
     // Capacity remains bounded and reports discarded input explicitly.
     for(unsigned frame=0;frame<AUDIO_SLOT_COUNT_ELD+1;frame++) audio_slot_push_samples(pcm,480);
     btstack_assert(queue_get_level(&ready_queue)==AUDIO_SLOT_COUNT_ELD);
@@ -774,6 +877,7 @@ int audio_slot_buffer_self_test(void){
     is_usb_streaming=was_usb_streaming;
     is_streaming=was_streaming;
     playback_priming=was_priming;
+    cur_codec=saved_codec;
     memset(&playback_stats,0,sizeof(playback_stats));
     audio_slot_queue_init();
     puts("Windows playback START boundaries, prefill, ordered PCM and bounded overflow: PASS");
@@ -886,6 +990,8 @@ bool check_is_streaming(){
 
 void set_usb_streaming(bool flag){
     if (flag == is_usb_streaming) return;
+    playback_clock_initialized = false;
+    playback_probe_reset();
     if (flag){
         memset(&playback_stats, 0, sizeof(playback_stats));
         playback_stats.report_at = btstack_run_loop_get_time_ms();
@@ -926,6 +1032,16 @@ static void report_playback_statistics(uint32_t now){
         (unsigned long long)playback_stats.paused_discarded,
         (unsigned long long)playback_stats.start_discarded,
         (unsigned long long)playback_stats.bridge_start_discarded);
+    if (cur_codec == 4 && playback_clock_initialized) {
+        external_control_diagnostic("CLOCK input_ppm=%.2f applied_ppm=%.2f target_ms=%u bridge_ms=%u bridge_age_ms=%u rx_evictions=%llu seq_gaps=%llu debt_clipped=%llu windows=%u learning=%u send_wait_max_ms=%u debt_peak_ms=%u",
+            playback_clock.input_rate_ppb / 1000.0, playback_clock.applied_ppb / 1000.0,
+            playback_target_ms, playback_bridge_stats.queued_frames / 48,
+            playback_bridge_stats.oldest_queued_age_ms,
+            (unsigned long long)playback_bridge_stats.rx_evictions,
+            (unsigned long long)playback_bridge_stats.sequence_gap_events,
+            (unsigned long long)playback_clipped_frames, playback_clock.qualified_windows, playback_clock.learning,
+            playback_stats.send_wait_max, playback_stats.debt_peak_frames / 48);
+    }
 }
 
 bool get_allow_switch_slot(){
@@ -1049,6 +1165,7 @@ static int fill_aac_audio_buffer(a2dp_media_sending_context_t *context) {
     // checked after encoding, and an unfitting unit is carried intact.
     int min_space = (cur_codec == 4) ? 400 : (aaceld_hdr_size + 50);
     while (context->samples_ready >= num_audio_samples_per_aac_buffer &&
+           (cur_codec != 4 || context->codec_num_frames < aaceld_frames_per_packet) &&
            ((cur_codec == 4 && context->codec_storage_count == 0) ||
             (context->max_media_payload_size - context->codec_storage_count) > min_space)) {
 
@@ -1066,6 +1183,7 @@ static int fill_aac_audio_buffer(a2dp_media_sending_context_t *context) {
         out_buf.bufSizes     = &out_size;
         AACENC_ERROR err;
 
+        if (cur_codec == 4) playback_probe_encode(slot_pool[slot_idx].input_frame_start, slot_pool[slot_idx].input_frames);
         if ((err = aacEncEncode(handleAAC, &in_buf, &out_buf, &in_args, &out_args)) != AACENC_OK) {
             printf("Error in AAC encoding %d, storage=%d/%d, out_size=%d\n",
                    err, context->codec_storage_count, (int)sizeof(context->codec_storage), out_size);
@@ -1102,8 +1220,8 @@ static int fill_aac_audio_buffer(a2dp_media_sending_context_t *context) {
             aaceld_pending_reset();
         }
 
-        // AAC-ELD: max 3 frames per RTP packet
-        if (cur_codec == 4 && context->codec_num_frames >= 3) break;
+        // Send each encoded access unit promptly; keep codec quality unchanged.
+        if (cur_codec == 4 && context->codec_num_frames >= aaceld_frames_per_packet) break;
     }
     return total_samples_read;
 }
@@ -1120,6 +1238,7 @@ int aaceld_production_fill_self_test(void) {
     uint8_t reference_bytes[1536];
     unsigned carries = 0;
     int saved_codec = cur_codec;
+    unsigned saved_packet_frames = aaceld_frames_per_packet;
     bool saved_streaming = is_streaming, saved_usb_streaming = is_usb_streaming, saved_priming = playback_priming;
     int saved_sample_rate = current_sample_rate;
     uint16_t saved_frame_samples = acc_num_simples;
@@ -1132,7 +1251,8 @@ int aaceld_production_fill_self_test(void) {
         {AACENC_CHANNELMODE,MODE_2}, {AACENC_GRANULE_LENGTH,480}, {AACENC_SBR_MODE,0},
         {AACENC_BITRATEMODE,0}, {AACENC_AFTERBURNER,0}, {AACENC_TRANSMUX,TT_MP4_RAW}
     };
-    for (unsigned pass = 0; pass < 2; ++pass) {
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        aaceld_frames_per_packet = pass == 2 ? 1 : 3;
         FILL_CHECK(aacEncOpen(&handleAAC, 0x01, 2) == AACENC_OK);
         FILL_CHECK(aacEncOpen(&reference, 0x01, 2) == AACENC_OK);
         for (unsigned p = 0; p < sizeof(params)/sizeof(params[0]); ++p) {
@@ -1147,10 +1267,10 @@ int aaceld_production_fill_self_test(void) {
         playback_priming = false; is_usb_streaming = true; is_streaming = true;
         memset(&playback_stats, 0, sizeof(playback_stats));
         memset(&context, 0, sizeof(context));
-        context.max_media_payload_size = pass == 0 ? 986 : 384;
+        context.max_media_payload_size = pass == 1 ? 384 : 986;
         aaceld_pending_reset(); aaceld_frame_sequence = 1;
         uint32_t random = 0x12345678;
-        unsigned produced = 0, received = 0, count = pass == 0 ? 6000 : 10;
+        unsigned produced = 0, received = 0, count = pass == 1 ? 10 : 6000;
         for (unsigned n = 0; n < count + 8; ++n) {
             if (n < count) {
                 aaceld_test_make_pcm(n, &random, pcm);
@@ -1171,7 +1291,7 @@ int aaceld_production_fill_self_test(void) {
             }
             FILL_CHECK(fill_aac_audio_buffer(&context) >= 0);
             if (aaceld_pending_size) carries++;
-            if (context.codec_num_frames && (aaceld_pending_size || context.codec_num_frames >= 3 ||
+            if (context.codec_num_frames && (aaceld_pending_size || context.codec_num_frames >= aaceld_frames_per_packet ||
                 context.max_media_payload_size - context.codec_storage_count <= 400 || n >= count)) {
                 FILL_CHECK(context.codec_storage_count <= context.max_media_payload_size);
                 unsigned offset = 0, packet_frames = 0;
@@ -1188,6 +1308,7 @@ int aaceld_production_fill_self_test(void) {
                     received++; packet_frames++; offset += size;
                 }
                 FILL_CHECK(packet_frames == context.codec_num_frames);
+                FILL_CHECK(packet_frames <= aaceld_frames_per_packet);
                 context.rtp_timestamp += context.codec_num_frames * acc_num_simples;
                 context.codec_storage_count = context.codec_num_frames = 0;
             }
@@ -1203,6 +1324,7 @@ fill_done:
     if (reference) aacEncClose(&reference);
     if (handleAAC) aacEncClose(&handleAAC);
     aaceld_pending_reset(); cur_codec = saved_codec;
+    aaceld_frames_per_packet = saved_packet_frames;
     is_streaming = saved_streaming; is_usb_streaming = saved_usb_streaming; playback_priming = saved_priming;
     current_sample_rate = saved_sample_rate; acc_num_simples = saved_frame_samples; aacinf = saved_info;
     memset(&playback_stats, 0, sizeof(playback_stats));
@@ -1220,6 +1342,10 @@ static bool wait_for_pending_media(a2dp_media_sending_context_t *context, uint32
     bool report;
     bool retry = media_send_wait_poll(&media_send_wait, now,
         context->codec_ready_to_send != 0, authorized, &report);
+    if (media_send_wait.active) {
+        uint32_t waited = now - media_send_wait.started_at;
+        if (waited > playback_stats.send_wait_max) playback_stats.send_wait_max = waited;
+    }
     if (report) {
         external_control_diagnostic("Media send waiting %ums: status=0x%02x payload=%u; re-requesting readiness",
             (uint32_t)(now - media_send_wait.started_at), media_last_send_status, context->codec_storage_count);
@@ -1349,21 +1475,37 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
     //printf("a2dp_sample_rate() is %d\n", a2dp_sample_rate());
 
 
-    uint32_t num_samples = (update_period_ms * a2dp_sample_rate()) / 1000;
-    context->acc_num_missed_samples += (update_period_ms * a2dp_sample_rate()) % 1000;
-    
-    while (context->acc_num_missed_samples >= 1000){
-        num_samples++;
-        context->acc_num_missed_samples -= 1000;
+    uint64_t num_samples;
+    if (cur_codec == 4) num_samples = playback_sample_allowance(now, update_period_ms);
+    else {
+        uint64_t scaled = (uint64_t)update_period_ms * a2dp_sample_rate() + context->acc_num_missed_samples;
+        num_samples = scaled / 1000;
+        context->acc_num_missed_samples = (uint32_t)(scaled % 1000);
     }
     context->time_audio_data_sent = now;
-    context->samples_ready += num_samples;
+    uint64_t outstanding = context->samples_ready + num_samples;
 
-    // Cap to prevent unbounded accumulation when USB audio pauses
-    uint32_t max_ready = 4 * acc_num_simples;
-    if (context->samples_ready > max_ready) {
+    // Preserve elapsed media time through short scheduler/credit stalls. A
+    // 40 ms cap during active playback permanently left the clipped interval
+    // queued as extra latency; ppm-scale clock correction cannot remove that
+    // phase error promptly. Bound debt by PCM capacity instead. Catch-up still
+    // emits at most one AAC-ELD access unit per timer tick, obeys CAN_SEND and
+    // never spends allowance from the future. Idle/other codecs keep their cap.
+    uint32_t max_ready = (cur_codec == 4 && (is_usb_streaming || playback_queued_frames() > 0) ? active_slot_count : 4u)
+        * acc_num_simples;
+    if (outstanding > max_ready) {
+        playback_clipped_frames += outstanding - max_ready;
         context->samples_ready = max_ready;
+        if (cur_codec == 4) {
+            playback_clock_discontinuity(&playback_clock, now, true);
+            playback_clock_freeze_until = now + 1000;
+            playback_clock_frozen = true;
+        }
+    } else {
+        context->samples_ready = (uint32_t)outstanding;
     }
+    if (context->samples_ready > playback_stats.debt_peak_frames)
+        playback_stats.debt_peak_frames = context->samples_ready;
 
     //printf("num_samples is %d\n", num_samples);
     //printf("samples_ready is %d\n", context->samples_ready);
@@ -1424,7 +1566,7 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
                     return;
                 }
 
-                if (aaceld_pending_size || context->codec_num_frames >= 3 ||
+                if (aaceld_pending_size || context->codec_num_frames >= aaceld_frames_per_packet ||
                     (context->codec_num_frames > 0 &&
                      (context->max_media_payload_size - context->codec_storage_count) <= 400)) {
                     context->codec_ready_to_send = 1;
@@ -1452,7 +1594,9 @@ static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
     if (!audio_playback_prepare_start(context->streaming != 0)) return;
     context->max_media_payload_size = negotiated < codec_limit ? negotiated : codec_limit;
     external_control_diagnostic("PLAY started: codec=%d payload_limit=%d negotiated_limit=%d prefill_ms=%u",
-        cur_codec, context->max_media_payload_size, negotiated, AUDIO_PLAYBACK_PREFILL_MS);
+        cur_codec, context->max_media_payload_size, negotiated, playback_target_ms);
+    if (cur_codec == 4) external_control_diagnostic("PLAY pacing: adaptive=1 timer_ms=%u packet_frames=%u codec_delay_samples=%u",
+        audio_timer_interval, aaceld_frames_per_packet, aacinf.nDelay);
     context->samples_ready = 0;
     context->time_audio_data_sent = 0;
     context->acc_num_missed_samples = 0;
@@ -1478,6 +1622,7 @@ static void a2dp_demo_timer_pause(a2dp_media_sending_context_t * context){
     stream_recovery_reset(&stream_recovery);
     media_send_wait_reset(&media_send_wait);
     aaceld_pending_reset();
+    playback_timeline_reset();
     context->time_audio_data_sent = 0;
     context->acc_num_missed_samples = 0;
     context->samples_ready = 0;
@@ -1748,6 +1893,11 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             printf("DELAY_REPORT received: %d.%0d ms, local seid %d\n", 
                 avdtp_subevent_signaling_delay_report_get_delay_100us(packet)/10, avdtp_subevent_signaling_delay_report_get_delay_100us(packet)%10,
                 avdtp_subevent_signaling_delay_report_get_local_seid(packet));
+            if (media_event_is_current(avdtp_subevent_signaling_delay_report_get_avdtp_cid(packet),
+                    avdtp_subevent_signaling_delay_report_get_local_seid(packet))) {
+                external_control_diagnostic("Media sink delay report: delay_100us=%u (peer-reported, not measured acoustic latency)",
+                    avdtp_subevent_signaling_delay_report_get_delay_100us(packet));
+            }
             break;
         case AVDTP_SUBEVENT_SIGNALING_HEADER_COMPRESSION_CAPABILITY:
             printf("CAPABILITY - HEADER_COMPRESSION supported on remote: \n");
@@ -2152,7 +2302,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
 
                 current_sample_rate = 48000;
                 acc_num_simples = aacinf.frameLength;  // use actual frame size from encoder
-                audio_timer_interval = 10;
+                audio_timer_interval = 2;
 
                 printf("AAC-ELD acc_num_simples=%d\n", acc_num_simples);
 

@@ -89,7 +89,7 @@ uint32_t external_control_drops(void) { return (uint32_t)InterlockedCompareExcha
 void external_control_diagnostic(const char *format, ...) {
     // The standalone panel already receives its existing stdout diagnostics.
     if(!enabled)return;
-    char message[240],line[NTPODS_DIAGNOSTIC_LINE];
+    char message[448],line[NTPODS_DIAGNOSTIC_LINE];
     va_list args;va_start(args,format);int length=vsnprintf(message,sizeof(message),format,args);va_end(args);
     bool valid=length>0&&length<(int)sizeof(message)&&diagnostic_json(message,line,sizeof(line));
     EnterCriticalSection(&lock);

@@ -56,6 +56,13 @@ int main(void) {
     CHECK(diagnostic_json("quoted \"text\"\\path\nsecond\tline",line,sizeof(line)));
     CHECK(!strcmp(line,"@NTPODS {\"event\":\"diagnostic\",\"message\":\"quoted \\\"text\\\"\\\\path second line\"}\n"));
     CHECK(!diagnostic_json("example",line,12));
+    // The formatter accepts longer numeric probe diagnostics. JSON escaping
+    // must still reject expansion beyond the unchanged bounded queue line.
+    char long_message[448];memset(long_message,'1',sizeof(long_message)-1);long_message[sizeof(long_message)-1]=0;
+    CHECK(diagnostic_json(long_message,line,sizeof(line)));
+    CHECK(strlen(line)<sizeof(line));
+    memset(long_message,'"',sizeof(long_message)-1);
+    CHECK(!diagnostic_json(long_message,line,sizeof(line)));
     char oversized[NTPODS_DIAGNOSTIC_LINE+1];memset(oversized,'a',sizeof(oversized));oversized[sizeof(oversized)-1]=0;
     CHECK(!diagnostic_json(oversized,line,sizeof(line)));
     CHECK(!diagnostic_queue_push(&queue,oversized));

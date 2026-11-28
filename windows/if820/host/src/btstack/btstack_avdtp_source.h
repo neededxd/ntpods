@@ -12,7 +12,7 @@
 #define AUDIO_SLOT_COUNT_SBC   32   // Windows scheduling/USB burst headroom
 #define AUDIO_SLOT_COUNT_AAC   8    // AAC-LC: 1024 samples/slot, 8*21.3ms = 171ms buffer
 #define AUDIO_SLOT_COUNT_ELD   24   // 240ms capacity, not fixed playback latency
-#define AUDIO_PLAYBACK_PREFILL_MS 60u // Scheduling margin without filling the whole queue
+#define AUDIO_PLAYBACK_PREFILL_MS 30u // Initial target; increase after an underrun
 #define AUDIO_SLOT_COUNT_LDAC  24
 #define AUDIO_SLOT_COUNT_MAX   32
 #define AUDIO_SLOT_MAX_SAMPLES 1024
@@ -34,6 +34,7 @@ uint8_t get_bt_volume();
 int get_bt_confirmed_volume(void);
 uint8_t bt_volume_send_remote(uint8_t value);
 void audio_playback_gain_boundary(void);
+void audio_playback_usb_loss_counter(uint32_t drops);
 
 bool get_bt_mute();
 

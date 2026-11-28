@@ -510,6 +510,68 @@ queue-overflow loss. These are distinct from the persistent stopped-stream
 failure; this correction does not claim to eliminate scheduling delays,
 wireless interference or the independent-clock drift documented above.
 
+## Source-clock pacing and software timing (2026-11-28)
+
+The host now learns the USB PCM arrival rate relative to its monotonic clock
+and adjusts AAC-ELD packet pacing, with a slow queue correction. PCM is not
+resampled; the negotiated 48 kHz stereo codec and 265 kb/s setting are unchanged.
+The initial queue target is 30 ms (previously 60 ms), with a 2 ms timer and at
+most one 10 ms access unit per timer tick. An actual input underrun raises the
+target by 10 ms, up to 60 ms, for the current Bluetooth stream.
+
+The first 40 ms experiment exposed a separate phase error: short stalls could
+clip the old 40 ms allowance limit and permanently add buffered latency. Three
+observed increments were 1,700, 1,510 and 1,791 frames. The timer maximum stayed
+22 ms; there was no source loss or logged 100 ms media wait, so the exact cause
+of those shorter stalls is unproven. The corrected engine retains earned
+allowance up to the 240 ms PCM capacity while USB or real queued tail is active.
+It catches up within existing send authorization, without resetting the codec,
+skipping PCM or spending future allowance. Fully idle synthetic audio keeps a
+40 ms bound. Longer outages can still exhaust buffers.
+
+Validation passed:
+
+- Full host build/self-tests, including real FDK access-unit byte/order checks,
+  payload limits, START/underrun behavior, bridge arrival/loss accounting and
+  delayed CAN_SEND packet/RTP preservation.
+- 94 simulated hours across clock offsets up to +/-200 ppm, clock reversals,
+  input/timer jitter, fractional accounting and timer wrap. At the experimental
+  20 ms target, the worst remaining queue margin was only 1.875 ms; 30 ms remains
+  the default rather than treating that experimental result as hardware proof.
+- Separate scheduling stalls and blocked CAN_SEND with continuing 2 ms ticks,
+  exact PCM/allowance conservation, bounded catch-up, and USB stop during a
+  stalled tail followed by quick restart. The old cap reproduces excess latency.
+- Quiet-marker recognition across chunk/codec boundaries, filtering, gain,
+  startup fades and fractional rate changes; bounded JSON diagnostics; Python
+  correlation and endpoint-selection tests.
+
+Three live software probes on the 30 ms build completed at 14:06:16 UTC:
+
+| Measured interval | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| Render submission to host PCM admission | 33.895 ms | 38.745 ms | 45.744 ms |
+| Host PCM admission to encoder ingestion | 25.103 ms | 29.277 ms | 31.071 ms |
+| Render submission to encoder ingestion | 64.966 ms | 68.022 ms | 70.847 ms |
+
+These use a common Windows QPC clock and an inferred first marker sample, with
+reported symbol-phase bounds. USB/Bluetooth streaming was already running;
+this was not a cold connection/startup measurement. The user confirmed clear
+tones in both earbuds and noticed the expected short noise marker before them.
+No microphone was opened or audio recorded. Application click handling,
+encoder output delay, Bluetooth delivery and AirPods playout are excluded;
+**these numbers are not acoustic or click-to-sound latency**. There is no
+comparable pre-change acoustic measurement from which to claim a measured
+end-to-end improvement. The nominal host prefill reduction is 30 ms.
+
+The final pause/resume safeguard and additional wait/debt diagnostics were
+installed at 14:10:59 UTC through the main app installer, with all 577 payload
+files verified and pairing/settings retained. Installed host SHA-256:
+`CE9C4F4E24CB59DBB8F4C18CE570618781474ABF043783A189FE2D2AD6AE86EA`.
+Firmware and the retained standalone installation were unchanged.
+
+See [clock matching and measurement details](CLOCK-SYNCHRONIZATION.md) for the
+design, reproducible probe command, and the limits of host-only timing.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.
