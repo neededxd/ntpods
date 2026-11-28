@@ -349,8 +349,13 @@ static bool automatic_recovery_boundary = true;
 static bool automatic_disconnect_pending;
 static hci_con_handle_t automatic_disconnect_handle;
 static uint32_t automatic_disconnect_at;
-static uint64_t automatic_last_input_frames;
-static uint32_t automatic_last_input_at;
+static uint32_t automatic_host_gap_ms;
+typedef struct {
+    uint64_t local_dropped, bridge_dropped;
+    uint32_t generation;
+    bool initialized;
+} automatic_recovery_input_t;
+static automatic_recovery_input_t automatic_input;
 // Indirection allows the same send-completion path to be exercised without
 // Bluetooth hardware by --self-test; normal operation uses BTstack directly.
 static uint32_t (*media_clock_ms)(void) = btstack_run_loop_get_time_ms;
@@ -587,6 +592,7 @@ static uint32_t playback_queued_frames(void) {
 // This can run before the BTstack clock is initialized in offline tests.
 static void playback_timeline_reset(void) {
     automatic_recovery_boundary = true;
+    automatic_host_gap_ms = 0;
     playback_clock_initialized = false;
     playback_clock_rebase = false;
     playback_input_position = 0;
@@ -1044,11 +1050,12 @@ static void report_playback_statistics(uint32_t now){
         (unsigned long long)playback_stats.start_discarded,
         (unsigned long long)playback_stats.bridge_start_discarded);
     if (cur_codec == 4 && playback_clock_initialized) {
-        external_control_diagnostic("CLOCK input_ppm=%.2f applied_ppm=%.2f target_ms=%u bridge_ms=%u bridge_age_ms=%u rx_evictions=%llu seq_gaps=%llu debt_clipped=%llu windows=%u learning=%u send_wait_max_ms=%u debt_peak_ms=%u",
+        external_control_diagnostic("CLOCK input_ppm=%.2f applied_ppm=%.2f target_ms=%u bridge_ms=%u bridge_age_ms=%u rx_evictions=%llu bridge_lost_frames=%llu seq_gaps=%llu debt_clipped=%llu windows=%u learning=%u send_wait_max_ms=%u debt_peak_ms=%u",
             playback_clock.input_rate_ppb / 1000.0, playback_clock.applied_ppb / 1000.0,
             playback_target_ms, playback_bridge_stats.queued_frames / 48,
             playback_bridge_stats.oldest_queued_age_ms,
             (unsigned long long)playback_bridge_stats.rx_evictions,
+            (unsigned long long)playback_bridge_stats.playback_evicted_frames,
             (unsigned long long)playback_bridge_stats.sequence_gap_events,
             (unsigned long long)playback_clipped_frames, playback_clock.qualified_windows, playback_clock.learning,
             playback_stats.send_wait_max, playback_stats.debt_peak_frames / 48);
@@ -1480,6 +1487,10 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
         update_period_ms = now - context->time_audio_data_sent;
     }
     if (update_period_ms > playback_stats.timer_gap_max) playback_stats.timer_gap_max = update_period_ms;
+    // Consume this event once in the recovery poll; the lifetime maximum must
+    // never corroborate unrelated damage minutes after the original stall.
+    if (update_period_ms >= PLAYBACK_RECOVERY_HOST_GAP_MS && update_period_ms > automatic_host_gap_ms)
+        automatic_host_gap_ms = update_period_ms;
     report_playback_statistics(now);
 
     //printf("update_period_ms is %d\n", update_period_ms);
@@ -1668,15 +1679,50 @@ static bool automatic_disconnect_peer(uint32_t now) {
 static bool (*automatic_recovery_disconnect)(uint32_t) = automatic_disconnect_peer;
 
 static bool automatic_recovery_step(uint32_t now, bool armed, uint32_t wait_ms,
-                                    uint64_t dropped, uint64_t clipped, uint32_t rate) {
-    playback_recovery_reason_t reason = playback_recovery_observe(&automatic_recovery,
-        now, armed, wait_ms, dropped, clipped, rate);
+                                    uint64_t dropped, uint64_t clipped, uint32_t rate,
+                                    uint32_t host_gap_ms, bool new_bridge_pcm_loss) {
+    playback_recovery_reason_t reason = playback_recovery_observe_host(&automatic_recovery,
+        now, armed, wait_ms, dropped, clipped, rate, host_gap_ms, new_bridge_pcm_loss);
     if (reason == PLAYBACK_RECOVERY_NONE || !automatic_recovery_disconnect(now)) return false;
+    uint64_t window_dropped = automatic_recovery.window_dropped;
+    uint64_t window_clipped = automatic_recovery.window_clipped;
     playback_recovery_commit(&automatic_recovery, now);
-    external_control_diagnostic("Automatic playback recovery: %s; wait=%ums dropped_frames=%llu clipped_frames=%llu; reconnecting saved AirPods",
-        reason == PLAYBACK_RECOVERY_LONG_WAIT ? "prolonged media send stall" : "audio queue exhausted after transport stalls",
-        wait_ms, (unsigned long long)dropped, (unsigned long long)clipped);
+    external_control_diagnostic("Automatic playback recovery: %s; wait=%ums dropped_frames=%llu clipped_frames=%llu window_drop=%llu window_clip=%llu host_gap=%ums; reconnecting saved AirPods",
+        reason == PLAYBACK_RECOVERY_LONG_WAIT ? "prolonged media send stall" :
+        reason == PLAYBACK_RECOVERY_HOST_LOSS ? "host playback backlog and clock disruption" : "audio queue exhausted after transport stalls",
+        wait_ms, (unsigned long long)dropped, (unsigned long long)clipped,
+        (unsigned long long)window_dropped, (unsigned long long)window_clipped, host_gap_ms);
     return true;
+}
+
+// Coherent reader-side evidence distinguishes genuine lost PCM from evicted
+// control packets and deliberate START/gain discards. Either counter rolling
+// back invalidates the baseline even if their sum would still have increased.
+static bool automatic_recovery_observe_bridge(uint32_t now, bool armed, bool boundary,
+        uint32_t wait_ms, uint64_t local_dropped, uint64_t clipped, uint32_t rate,
+        uint32_t host_gap_ms, const audio_bridge_playback_stats_t *bridge) {
+    uint64_t dropped = local_dropped + bridge->playback_evicted_frames;
+    bool reset = boundary || !automatic_input.initialized ||
+        bridge->generation != automatic_input.generation ||
+        local_dropped < automatic_input.local_dropped ||
+        bridge->playback_evicted_frames < automatic_input.bridge_dropped;
+    bool new_bridge_loss = !reset && bridge->playback_evicted_frames > automatic_input.bridge_dropped;
+    automatic_input.local_dropped = local_dropped;
+    automatic_input.bridge_dropped = bridge->playback_evicted_frames;
+    automatic_input.generation = bridge->generation;
+    automatic_input.initialized = true;
+    if (reset) {
+        playback_recovery_reset_stream(&automatic_recovery, now, dropped, clipped);
+        host_gap_ms = 0;
+    }
+    // Keep the detector armed through a short scheduling interruption/reprime.
+    // Use actual reader arrivals, not delayed admission of old queued samples.
+    // Explicit Stop, USB stop, SUSPEND and gain/START boundaries still win.
+    bool fresh_input = bridge->received_frames && bridge->received_qpc && bridge->qpc_frequency &&
+        bridge->now_qpc >= bridge->received_qpc &&
+        bridge->now_qpc - bridge->received_qpc < bridge->qpc_frequency * 3u / 4u;
+    return automatic_recovery_step(now, armed && fresh_input, wait_ms, dropped, clipped,
+        rate, host_gap_ms, new_bridge_loss);
 }
 
 bool audio_auto_recovery_poll(uint32_t now, bool usb_playback) {
@@ -1695,20 +1741,22 @@ bool audio_auto_recovery_poll(uint32_t now, bool usb_playback) {
             return true;
         }
     }
-    if (playback_stats.received != automatic_last_input_frames) {
-        automatic_last_input_frames = playback_stats.received;
-        automatic_last_input_at = now;
-    }
-    if (automatic_recovery_boundary) {
-        automatic_recovery_boundary = false;
-        playback_recovery_reset_stream(&automatic_recovery, now, playback_stats.dropped, playback_clipped_frames);
-    }
     bool armed = allowed && !automatic_disconnect_pending && usb_playback && is_usb_streaming &&
-        cur_codec == 4 && is_streaming && !playback_priming &&
-        (uint32_t)(now - automatic_last_input_at) < 250u &&
+        cur_codec == 4 && is_streaming &&
         stream_recovery_can_send(&stream_recovery, media_endpoint_is_streaming(&media_tracker));
     uint32_t wait_ms = media_send_wait.active ? now - media_send_wait.started_at : 0;
-    automatic_recovery_step(now, armed, wait_ms, playback_stats.dropped, playback_clipped_frames, a2dp_sample_rate());
+    uint32_t host_gap_ms = automatic_host_gap_ms;
+    automatic_host_gap_ms = 0;
+    audio_bridge_playback_stats_t bridge = {0};
+    if (audio_bridge_get_playback_stats(&bridge)) {
+        bool boundary = automatic_recovery_boundary;
+        automatic_recovery_boundary = false;
+        automatic_recovery_observe_bridge(now, armed, boundary, wait_ms, playback_stats.dropped,
+            playback_clipped_frames, a2dp_sample_rate(), host_gap_ms, &bridge);
+    } else {
+        automatic_input.initialized = false;
+        playback_recovery_observe(&automatic_recovery, now, false, 0, 0, playback_clipped_frames, a2dp_sample_rate());
+    }
     return false;
 }
 
@@ -1723,34 +1771,84 @@ static bool automatic_test_disconnect(uint32_t now) {
 
 int audio_auto_recovery_self_test(void) {
     playback_recovery_t saved = automatic_recovery;
+    automatic_recovery_input_t saved_input = automatic_input;
     bool (*saved_disconnect)(uint32_t) = automatic_recovery_disconnect;
+    audio_bridge_playback_stats_t bridge = {0};
     int result = 1;
 #define RECOVERY_CHECK(x) do { if (!(x)) { fprintf(stderr, "Automatic recovery integration failed at %d: %s\n", __LINE__, #x); goto done; } } while (0)
     memset(&automatic_recovery, 0, sizeof(automatic_recovery));
     automatic_recovery_disconnect = automatic_test_disconnect;
     automatic_test_disconnects = 0; automatic_test_allow = true;
     playback_recovery_reset_stream(&automatic_recovery, 0, 0, 0);
-    RECOVERY_CHECK(!automatic_recovery_step(3000, true, 0, 0, 0, 48000));
-    RECOVERY_CHECK(!automatic_recovery_step(4000, true, 155, 6624, 5618, 48000));
-    RECOVERY_CHECK(automatic_recovery_step(5000, true, 217, 22032, 21073, 48000));
+    RECOVERY_CHECK(!automatic_recovery_step(3000, true, 0, 0, 0, 48000, 0, false));
+    RECOVERY_CHECK(!automatic_recovery_step(4000, true, 155, 6624, 5618, 48000, 0, false));
+    RECOVERY_CHECK(automatic_recovery_step(5000, true, 217, 22032, 21073, 48000, 0, false));
     RECOVERY_CHECK(automatic_test_disconnects == 1);
     // A new stream preserves the cooldown, and old lifetime counters are inert.
     playback_recovery_reset_stream(&automatic_recovery, 6000, 22032, 21073);
     for (uint32_t now = 6000; now < 25000; now += 4)
-        RECOVERY_CHECK(!automatic_recovery_step(now, true, 0, 22032, 21073, 48000));
+        RECOVERY_CHECK(!automatic_recovery_step(now, true, 0, 22032, 21073, 48000, 0, false));
     RECOVERY_CHECK(automatic_test_disconnects == 1);
     automatic_test_allow = false;
-    RECOVERY_CHECK(!automatic_recovery_step(25000, true, 1000, 22032, 21073, 48000));
+    RECOVERY_CHECK(!automatic_recovery_step(25000, true, 1000, 22032, 21073, 48000, 0, false));
     // Stop/SUSPEND wins over a pending recovery, even if the helper was refused.
-    RECOVERY_CHECK(!automatic_recovery_step(25004, false, 1004, 22032, 21073, 48000));
+    RECOVERY_CHECK(!automatic_recovery_step(25004, false, 1004, 22032, 21073, 48000, 0, false));
     automatic_test_allow = true;
-    RECOVERY_CHECK(!automatic_recovery_step(25008, true, 0, 22032, 21073, 48000));
-    RECOVERY_CHECK(automatic_recovery_step(27000, true, 1000, 22032, 21073, 48000));
+    RECOVERY_CHECK(!automatic_recovery_step(25008, true, 0, 22032, 21073, 48000, 0, false));
+    RECOVERY_CHECK(automatic_recovery_step(27000, true, 1000, 22032, 21073, 48000, 0, false));
     RECOVERY_CHECK(automatic_test_disconnects == 2);
-    puts("Automatic playback recovery production dispatch: burst loss, wait, cooldown, Stop: PASS");
+
+    // Replay the later 19:56 host interruption through the production bridge
+    // observer/dispatch, including the gap arriving before the loss counters.
+    memset(&automatic_recovery, 0, sizeof(automatic_recovery));
+    memset(&automatic_input, 0, sizeof(automatic_input));
+    automatic_test_disconnects = 0;
+    bridge.generation = 1; bridge.received_frames = 48000;
+    bridge.received_qpc = bridge.now_qpc = bridge.qpc_frequency = 1000000;
+    bridge.playback_evicted_frames = 100000; // historical startup loss is inert
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(0, true, true, 0, 0, 0, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(3000, true, false, 0, 0, 0, 48000, 0, &bridge));
+    bridge.now_qpc += 234000; // reader freshness tolerates this scheduling gap
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(4000, true, false, 0, 0, 0, 48000, 234, &bridge));
+    bridge.received_qpc = bridge.now_qpc;
+    RECOVERY_CHECK(automatic_recovery_observe_bridge(5000, true, false, 0, 5760, 13844, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_test_disconnects == 1);
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(6000, true, true, 0, 5760, 13844, 48000, 234, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(25000, true, false, 0, 5760, 13844, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_test_disconnects == 1);
+
+    // Control evictions and deliberate discards do not count as PCM loss.
+    bridge.rx_evictions += 200; bridge.playback_discarded_frames += 96000;
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(25004, true, false, 0, 5760, 23444, 48000, 0, &bridge));
+    // Exact lost PCM at the reader qualifies without a Bluetooth send wait.
+    bridge.playback_evicted_frames += 4800;
+    RECOVERY_CHECK(automatic_recovery_observe_bridge(25008, true, false, 0, 5760, 23444, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_test_disconnects == 2);
+
+    // Independent counter regression must reset even when their sum rises.
+    bridge.playback_evicted_frames += 10000;
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(60000, true, false, 0, 0, 40000, 48000, 234, &bridge));
+    RECOVERY_CHECK(automatic_recovery.stream_started_at == 60000 && !automatic_recovery.recent_host);
+    bridge.generation++;
+    bridge.playback_evicted_frames += 10000;
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(64000, true, false, 0, 5000, 50000, 48000, 234, &bridge));
+    RECOVERY_CHECK(automatic_recovery.stream_started_at == 64000 && !automatic_recovery.recent_host);
+    bridge.playback_evicted_frames = 0;
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(68000, true, false, 0, 5000, 60000, 48000, 234, &bridge));
+    RECOVERY_CHECK(automatic_recovery.stream_started_at == 68000);
+    // No fresh USB source, Stop or a real boundary cancels damaged-stream work.
+    bridge.now_qpc += 750000;
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(72000, true, false, 1000, 15000, 80000, 48000, 234, &bridge));
+    RECOVERY_CHECK(!automatic_recovery.armed);
+    bridge.received_qpc = bridge.now_qpc;
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(76000, false, false, 1000, 25000, 100000, 48000, 234, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(80000, true, true, 0, 35000, 120000, 48000, 234, &bridge));
+    RECOVERY_CHECK(automatic_test_disconnects == 2 && automatic_recovery.pending_reason == PLAYBACK_RECOVERY_NONE);
+    puts("Automatic playback recovery production dispatch: radio/host captures, exact bridge loss, freshness, resets, cooldown, Stop: PASS");
     result = 0;
 done:
     automatic_recovery = saved;
+    automatic_input = saved_input;
     automatic_recovery_disconnect = saved_disconnect;
 #undef RECOVERY_CHECK
     return result;

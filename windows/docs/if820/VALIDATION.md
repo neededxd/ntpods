@@ -659,6 +659,62 @@ with zero underruns/send errors and a 30 ms target. This validates this physical
 failure/recovery episode; it does not establish detection of silence without
 observable transport damage or reliable audio outside usable radio range.
 
+## Recovery after host playback interruption (28 November 2026)
+
+A later incident occurred while the user stayed in the same room. At
+19:56:01.875 UTC the audio timer's recorded maximum rose from 134 to 234 ms.
+At 19:56:02.870 the reader queue had evicted another 188 packets, the main PCM
+queue had lost 5,760 stereo frames (120 ms), and pacing allowance clipping had
+increased by 13,844 frames (288.42 ms). These loss/time-accounting measures
+overlap; they must not be added into a latency estimate. Send-wait maximum
+remained 92 ms and there were no media-wait warnings, new firmware playback
+drops or stream/volume boundary events. This supports a host-loop/backlog
+interruption, but does not identify the blocking component or Windows cause.
+
+The original recovery rule missed this pattern: it required a recent 100 ms
+Bluetooth send wait and 200 ms local PCM loss. The user selected Restore audio
+at 19:56:48.437; START was accepted at 19:56:56.348 and the user confirmed sound
+returned. RTP submissions had continued before repair, so send counters alone
+cannot prove that the earbuds were rendering audio.
+
+A separate host-loss rule now requires at least 100 ms of actual lost PCM
+and 200 ms of clipped allowance within two seconds, corroborated by a newly
+observed timer interval of at least 200 ms or new reader-side PCM eviction.
+It retains the three-second startup grace, cooldown, saved-bond reconnect and
+existing Bluetooth rule. It counts the reader's exact `playback_evicted_frames`
+plus main-queue overflow; eviction of control packets and intentional playback
+discards do not count. The debug log now includes `bridge_lost_frames` to make
+that distinction visible. The original capture only records packet evictions,
+so its exact reader-side PCM loss cannot be reconstructed.
+
+The timer interval is consumed once rather than reusing a lifetime maximum.
+Reader generations and either loss counter rolling back reset the baseline.
+The detector survives transient reprime/underrun and up to 750 ms since the
+last actual reader PCM arrival; it does not mistake draining old queued audio
+for fresh USB input. Stop, pairing, SUSPEND and real USB/gain/START boundaries
+still cancel recovery evidence. Codec quality and the normal 30 ms buffer
+target are unchanged. This is damage-triggered recovery, not detection of
+arbitrary acoustic silence, and it does not eliminate the original scheduling
+interruption.
+
+Validation: the full Windows host build and self-test passed. Production
+observer/dispatch tests replay the 234 ms gap followed by 5,760 lost / 13,844
+clipped frames without a qualifying Bluetooth wait. They also cover exact
+reader PCM loss, control/intentional discard exclusions, independent counter
+regression, generation changes, stale input, boundaries and cooldown. Pure
+guard tests cover threshold edges, expired host evidence, harmless gaps,
+warmup, clock wrap and escalation. Existing clock simulations, AAC-ELD
+packetization/decoder fixtures and actual BTstack graceful-shutdown tests pass.
+The host scheduling incident has not been deliberately reproduced on hardware.
+
+Installed at 20:08:45 UTC with all 577 payload files verified and a rollback
+backup. Installed host SHA-256:
+`A2C4887E9E15F7DB4568E2D735BE6A793BC09C0D9230A5849D6D1D16910A9030`.
+The saved-peer connection accepted START at 20:08:50.949 and control readiness
+returned at 20:08:53.100. Initial live counters show zero local PCM loss,
+underruns, clipped allowance and send errors. Historical reader startup loss
+remained constant and did not cause a false recovery.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.
