@@ -711,9 +711,13 @@ Installed at 20:08:45 UTC with all 577 payload files verified and a rollback
 backup. Installed host SHA-256:
 `A2C4887E9E15F7DB4568E2D735BE6A793BC09C0D9230A5849D6D1D16910A9030`.
 The saved-peer connection accepted START at 20:08:50.949 and control readiness
-returned at 20:08:53.100. Initial live counters show zero local PCM loss,
-underruns, clipped allowance and send errors. Historical reader startup loss
-remained constant and did not cause a false recovery.
+returned at 20:08:53.100. Through 20:10:10 UTC, live counters show zero local
+PCM loss, underruns, clipped allowance and send errors, with a 30 ms target
+and a maximum timer interval of 4 ms. Historical reader startup loss remained
+constant and did not cause a false recovery. The user confirmed normal audio
+was clear in both earbuds after installation. This verifies ordinary playback
+after the change; automatic recovery from this specific host interruption is
+covered by the recorded-counter regression, not a reproduced physical stall.
 
 ## Pending or unverified
 
