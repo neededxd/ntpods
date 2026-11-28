@@ -53,6 +53,7 @@
 #include "btstack_aacp.h"
 #include "../att_bridge.h"
 #include "../stream_recovery.h"
+#include "../media_send_wait.h"
 #include "../aaceld_packetizer.h"
 #include "../volume_sync.h"
 #include "../external_control.h"
@@ -337,7 +338,12 @@ static struct {
     uint64_t paused_discarded, start_discarded, bridge_start_discarded;
     uint32_t sent, send_errors, timer_gap_max, report_at, report_until;
 } playback_stats;
-static bool media_send_retry;
+static media_send_wait_t media_send_wait;
+// Indirection allows the same send-completion path to be exercised without
+// Bluetooth hardware by --self-test; normal operation uses BTstack directly.
+static uint32_t (*media_clock_ms)(void) = btstack_run_loop_get_time_ms;
+static uint8_t (*media_send_rtp)(uint16_t, uint8_t, uint8_t, uint32_t, uint8_t *, uint16_t) =
+    a2dp_source_stream_send_media_payload_rtp;
 // FDK reports a maximum of 1536 bytes for a stereo AAC-ELD access unit. Encode
 // separately from the RTP payload: a guessed average size is not an MTU bound.
 static uint8_t aaceld_pending_unit[1536];
@@ -347,7 +353,7 @@ static bool media_send_failure_reported;
 static void aaceld_pending_reset(void) { aaceld_pending_size = 0; }
 
 static bool send_media_payload(uint8_t *payload, uint16_t length){
-    uint8_t status = a2dp_source_stream_send_media_payload_rtp(media_tracker.avdtp_cid,
+    uint8_t status = media_send_rtp(media_tracker.avdtp_cid,
         media_tracker.local_seid, 0, media_tracker.rtp_timestamp, payload, length);
     if (status != ERROR_CODE_SUCCESS){
         playback_stats.send_errors++;
@@ -357,10 +363,14 @@ static bool send_media_payload(uint8_t *payload, uint16_t length){
         }
         media_last_send_status = status;
         media_send_failure_reported = true;
-        media_send_retry = true;
         return false;
     }
-    media_send_retry = false;
+    if (media_send_wait.reported) {
+        external_control_diagnostic("Media send resumed after %ums; queued packet preserved",
+            (uint32_t)(media_clock_ms() - media_send_wait.started_at));
+    }
+    media_send_wait_reset(&media_send_wait);
+    media_last_send_status = ERROR_CODE_SUCCESS;
     media_send_failure_reported = false;
     playback_stats.sent++;
     return true;
@@ -527,10 +537,8 @@ static uint16_t aaceld_frame_sequence = 1;  // used by Core 1 only
 bool finish_setup_aac = false;
 bool allow_switch_slot = true;
 
-// Only our own congestion recovery may resume a suspended stream.
-static btstack_timer_source_t suspend_recovery_timer;
+// Media may only run after an accepted START on the current endpoint.
 static stream_recovery_t stream_recovery;
-#define SUSPEND_RECOVERY_TIMEOUT_MS 3000
 
 static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context);
 
@@ -543,15 +551,6 @@ static bool media_endpoint_is_streaming(const a2dp_media_sending_context_t *cont
 
 static bool media_event_is_current(uint16_t avdtp_cid, uint8_t local_seid) {
     return avdtp_cid == media_tracker.avdtp_cid && local_seid == media_tracker.local_seid;
-}
-
-static void suspend_recovery_handler(btstack_timer_source_t *timer) {
-    (void)timer;
-    if (!stream_recovery.suspend_pending) return;
-    stream_recovery_reset(&stream_recovery);
-    // A missing response is not permission to resume: the peer may have switched
-    // to another source. A later accepted START or reconnect can resume audio.
-    printf("Suspend recovery timed out after %d ms; waiting for stream start\n", SUSPEND_RECOVERY_TIMEOUT_MS);
 }
 
 void audio_slot_queue_init(void) {
@@ -596,7 +595,7 @@ void audio_playback_gain_boundary(void){
     media_tracker.codec_num_frames=0;
     media_tracker.codec_storage_count=0;
     media_tracker.codec_ready_to_send=0;
-    media_send_retry=false;
+    media_send_wait_reset(&media_send_wait);
     aaceld_pending_reset();
     playback_priming=true;
 }
@@ -616,6 +615,7 @@ static bool audio_playback_prepare_start(bool already_streaming){
     audio_slot_queue_configure(slot_frame_int16 / 2);
     playback_priming = true;
     aaceld_pending_reset();
+    media_send_wait_reset(&media_send_wait);
     return true;
 }
 
@@ -1215,6 +1215,117 @@ fill_done:
 static void a2dp_demo_timer_pause(a2dp_media_sending_context_t * context);
 static void a2dp_demo_timer_stop(a2dp_media_sending_context_t * context);
 
+static bool wait_for_pending_media(a2dp_media_sending_context_t *context, uint32_t now,
+        bool authorized, void (*request)(uint16_t, uint8_t)) {
+    bool report;
+    bool retry = media_send_wait_poll(&media_send_wait, now,
+        context->codec_ready_to_send != 0, authorized, &report);
+    if (report) {
+        external_control_diagnostic("Media send waiting %ums: status=0x%02x payload=%u; re-requesting readiness",
+            (uint32_t)(now - media_send_wait.started_at), media_last_send_status, context->codec_storage_count);
+    }
+    if (retry) {
+        // BTstack coalesces requests and may send synchronously here. Do not
+        // write wait state afterwards: successful send clears it in that call.
+        request(context->avdtp_cid, context->local_seid);
+    }
+    return context->codec_ready_to_send != 0 || retry;
+}
+
+static uint32_t wait_test_now;
+static unsigned wait_test_requests, wait_test_sends;
+static bool wait_test_complete, wait_test_bad_payload;
+static uint8_t wait_test_packet[20];
+static uint32_t wait_test_clock(void) { return wait_test_now; }
+static uint8_t wait_test_send(uint16_t cid, uint8_t seid, uint8_t marker, uint32_t timestamp,
+        uint8_t *payload, uint16_t size) {
+    (void)cid; (void)seid; (void)marker; (void)timestamp;
+    wait_test_sends++;
+    if (size != sizeof(wait_test_packet) || memcmp(payload, wait_test_packet, sizeof(wait_test_packet))) wait_test_bad_payload = true;
+    return ERROR_CODE_SUCCESS;
+}
+static void wait_test_can_send(void) {
+    if (wait_test_complete && stream_recovery_can_send(&stream_recovery, is_streaming) &&
+        media_tracker.codec_ready_to_send && media_tracker.codec_storage_count)
+        a2dp_demo_send_media_packet_aaceld();
+}
+static void wait_test_request(uint16_t cid, uint8_t seid) {
+    (void)cid; (void)seid;
+    wait_test_requests++;
+    wait_test_can_send();
+}
+int audio_media_send_wait_self_test(void) {
+    int result = 0;
+    a2dp_media_sending_context_t saved_tracker = media_tracker;
+    stream_recovery_t saved_recovery = stream_recovery;
+    media_send_wait_t saved_wait = media_send_wait;
+    bool saved_streaming = is_streaming, saved_failure_reported = media_send_failure_reported;
+    uint16_t saved_frame_size = acc_num_simples, saved_pending = aaceld_pending_size, saved_sequence = aaceld_frame_sequence;
+    uint8_t saved_status = media_last_send_status;
+    uint32_t saved_sent = playback_stats.sent;
+    HANDLE_AACENCODER saved_encoder = handleAAC;
+    uint32_t (*saved_clock)(void) = media_clock_ms;
+    uint8_t (*saved_send)(uint16_t, uint8_t, uint8_t, uint32_t, uint8_t *, uint16_t) = media_send_rtp;
+#define WAIT_CHECK(test) do { if (!(test)) { fprintf(stderr, "Media wait regression failed at line %d: %s\n", __LINE__, #test); result = 1; goto wait_done; } } while (0)
+    media_clock_ms = wait_test_clock; media_send_rtp = wait_test_send;
+    wait_test_requests = wait_test_sends = 0;
+    wait_test_complete = wait_test_bad_payload = false;
+    memset(wait_test_packet, 0x6d, sizeof(wait_test_packet));
+    memset(&media_tracker, 0, sizeof(media_tracker));
+    memcpy(media_tracker.codec_storage, wait_test_packet, sizeof(wait_test_packet));
+    media_tracker.codec_storage_count = sizeof(wait_test_packet);
+    media_tracker.codec_num_frames = 2; media_tracker.codec_ready_to_send = 1;
+    media_tracker.rtp_timestamp = 9000; media_tracker.samples_ready = 1440;
+    acc_num_simples = 480; aaceld_pending_size = 10; aaceld_frame_sequence = 321;
+    is_streaming = true; stream_recovery_start_accepted(&stream_recovery, true);
+    media_send_wait_reset(&media_send_wait);
+    // The production timer branch must retain the exact packet beyond the old
+    // 110 ms cutoff, with only one CAN_SEND re-request per 100 ms.
+    for (wait_test_now = 0; wait_test_now <= 350; wait_test_now += 10) {
+        WAIT_CHECK(wait_for_pending_media(&media_tracker, wait_test_now, true, wait_test_request));
+        WAIT_CHECK(wait_test_requests == wait_test_now / 100 && wait_test_sends == 0);
+        WAIT_CHECK(media_tracker.codec_storage_count == sizeof(wait_test_packet) && media_tracker.codec_num_frames == 2);
+        WAIT_CHECK(memcmp(media_tracker.codec_storage, wait_test_packet, sizeof(wait_test_packet)) == 0);
+        WAIT_CHECK(media_tracker.rtp_timestamp == 9000 && media_tracker.samples_ready == 1440);
+        WAIT_CHECK(handleAAC == saved_encoder && aaceld_frame_sequence == 321 && aaceld_pending_size == 10);
+        WAIT_CHECK(stream_recovery_can_send(&stream_recovery, true) && is_streaming);
+    }
+    wait_test_now = 350; wait_test_complete = true;
+    wait_test_can_send(); // delayed callback uses the actual AAC-ELD send path
+    WAIT_CHECK(wait_test_sends == 1 && !wait_test_bad_payload && !media_send_wait.active);
+    WAIT_CHECK(!media_tracker.codec_ready_to_send && media_tracker.rtp_timestamp == 9960 && aaceld_pending_size == 10);
+    WAIT_CHECK(!wait_for_pending_media(&media_tracker, 400, true, wait_test_request));
+    WAIT_CHECK(wait_test_requests == 3 && wait_test_sends == 1);
+    // A re-request may complete synchronously. Its completion reset must win.
+    media_tracker.codec_storage_count = sizeof(wait_test_packet);
+    media_tracker.codec_num_frames = 2; media_tracker.codec_ready_to_send = 1;
+    WAIT_CHECK(wait_for_pending_media(&media_tracker, 500, true, wait_test_request));
+    wait_test_now = 600;
+    WAIT_CHECK(wait_for_pending_media(&media_tracker, wait_test_now, true, wait_test_request));
+    WAIT_CHECK(wait_test_sends == 2 && !media_send_wait.active && !media_tracker.codec_ready_to_send);
+    WAIT_CHECK(media_tracker.rtp_timestamp == 10920 && !wait_test_bad_payload);
+    // A real peer SUSPEND/disconnect revokes authorization, including a callback
+    // that arrives after the cancellation. It must not reclaim the stream.
+    media_tracker.codec_storage_count = sizeof(wait_test_packet);
+    media_tracker.codec_num_frames = 2; media_tracker.codec_ready_to_send = 1;
+    wait_test_complete = false;
+    WAIT_CHECK(wait_for_pending_media(&media_tracker, 700, true, wait_test_request));
+    stream_recovery_reset(&stream_recovery); is_streaming = false;
+    WAIT_CHECK(wait_for_pending_media(&media_tracker, 900, false, wait_test_request));
+    wait_test_complete = true; wait_test_can_send();
+    WAIT_CHECK(!media_send_wait.active && wait_test_requests == 4 && wait_test_sends == 2);
+    WAIT_CHECK(media_tracker.rtp_timestamp == 10920);
+    puts("Media wait: delayed/synchronous CAN_SEND, packet/codec/RTP preservation and peer cancellation: PASS");
+wait_done:
+    media_clock_ms = saved_clock; media_send_rtp = saved_send;
+    media_tracker = saved_tracker; stream_recovery = saved_recovery; media_send_wait = saved_wait;
+    is_streaming = saved_streaming; media_send_failure_reported = saved_failure_reported; media_last_send_status = saved_status;
+    acc_num_simples = saved_frame_size; aaceld_pending_size = saved_pending; aaceld_frame_sequence = saved_sequence;
+    playback_stats.sent = saved_sent;
+#undef WAIT_CHECK
+    return result;
+}
+
 static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
 
     adtvp_media_codec_capabilities_t local_cap;
@@ -1257,84 +1368,9 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
     //printf("num_samples is %d\n", num_samples);
     //printf("samples_ready is %d\n", context->samples_ready);
 
-    {
-        static uint32_t send_wait_ticks = 0;
-        static uint32_t fail_count = 0;
-        if (context->codec_ready_to_send) {
-            if (media_send_retry){
-                media_send_retry = false;
-                a2dp_source_stream_endpoint_request_can_send_now(context->avdtp_cid, context->local_seid);
-            }
-            send_wait_ticks++;
-            if (send_wait_ticks > (100 / audio_timer_interval)) {
-                // Can't send for 100ms — drop data and retry
-                context->codec_ready_to_send = 0;
-                context->codec_storage_count = 0;
-                context->codec_num_frames = 0;
-                context->samples_ready = 0;
-                send_wait_ticks = 0;
-                fail_count++;
-
-                // AAC-ELD: suspend immediately on first failure to reset AirPods decoder.
-                // For other codecs, wait for 3 failures.
-                int suspend_threshold = (cur_codec == 4) ? 1 : 3;
-
-                if (fail_count >= suspend_threshold) {
-                    printf("Signal bad suspending stream for recovery (codec=%d, fail=%d)\n",
-                           cur_codec, fail_count);
-                    external_control_diagnostic("Media stalled: codec=%d last_status=0x%02x; requesting suspend recovery",
-                        cur_codec, media_last_send_status);
-
-                    // Reset AAC-ELD encoder + sequence so both sides start fresh
-                    if (cur_codec == 4) {
-                        aaceld_frame_sequence = 1;
-                        context->rtp_timestamp = 0;
-
-                        // Reset FDK-AAC encoder to flush internal overlap state
-                        if (handleAAC != NULL) {
-                            aacEncClose(&handleAAC);
-                            handleAAC = NULL;
-                        }
-                        AACENC_ERROR err;
-                        if ((err = aacEncOpen(&handleAAC, 0x01, 2)) == AACENC_OK) {
-                            aacEncoder_SetParam(handleAAC, AACENC_AOT, 39);
-                            aacEncoder_SetParam(handleAAC, AACENC_BITRATE, 265000);
-                            aacEncoder_SetParam(handleAAC, AACENC_SAMPLERATE, 48000);
-                            aacEncoder_SetParam(handleAAC, AACENC_CHANNELMODE, 2);
-                            aacEncoder_SetParam(handleAAC, AACENC_GRANULE_LENGTH, 480);
-                            aacEncoder_SetParam(handleAAC, AACENC_SBR_MODE, 0);
-                            aacEncoder_SetParam(handleAAC, AACENC_BITRATEMODE, 0);
-                            aacEncoder_SetParam(handleAAC, AACENC_AFTERBURNER, 0);
-                            aacEncoder_SetParam(handleAAC, AACENC_TRANSMUX, TT_MP4_RAW);
-                            aacEncEncode(handleAAC, NULL, NULL, NULL, NULL);
-                            aacEncInfo(handleAAC, &aacinf);
-                        }
-                        printf("AAC-ELD: encoder reset, seq/ts/state cleared\n");
-                    }
-
-                    a2dp_demo_timer_stop(context);
-                    int suspend_status = avdtp_source_suspend(context->avdtp_cid, context->local_seid);
-                    fail_count = 0;
-
-                    if (suspend_status != ERROR_CODE_SUCCESS) {
-                        // Do not restart media without an accepted START.
-                        printf("Suspend failed (status %d); waiting for stream start\n", suspend_status);
-                    } else {
-                        // Arm recovery timer in case suspend response never arrives
-                        stream_recovery_begin(&stream_recovery);
-                        btstack_run_loop_remove_timer(&suspend_recovery_timer);
-                        btstack_run_loop_set_timer_handler(&suspend_recovery_timer, suspend_recovery_handler);
-                        btstack_run_loop_set_timer(&suspend_recovery_timer, SUSPEND_RECOVERY_TIMEOUT_MS);
-                        btstack_run_loop_add_timer(&suspend_recovery_timer);
-                    }
-                    return;
-                }
-            }
-            return;
-        }
-        send_wait_ticks = 0;
-        fail_count = 0;  // reset on successful send
-    }
+    // Missing CAN_SEND/ACL credits are backpressure, not permission to stop the
+    // peer's stream. Keep the encoded packet, overlap state and RTP clock intact.
+    if (wait_for_pending_media(context, now, true, a2dp_source_stream_endpoint_request_can_send_now)) return;
 
     avdtp_media_codec_type_t codec_type = sc.local_stream_endpoint->remote_configuration.media_codec.media_codec_type;
 
@@ -1440,8 +1476,7 @@ static void a2dp_demo_timer_stop(a2dp_media_sending_context_t * context){
 static void a2dp_demo_timer_pause(a2dp_media_sending_context_t * context){
     is_streaming = false;
     stream_recovery_reset(&stream_recovery);
-    btstack_run_loop_remove_timer(&suspend_recovery_timer);
-    media_send_retry = false;
+    media_send_wait_reset(&media_send_wait);
     aaceld_pending_reset();
     context->time_audio_data_sent = 0;
     context->acc_num_missed_samples = 0;
@@ -2165,7 +2200,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                     break;
                 case  AVDTP_SI_START:
                     printf("Stream started.\n");
-                    btstack_run_loop_remove_timer(&suspend_recovery_timer);
+                    external_control_diagnostic("Media START accepted: initiator=%u endpoint_streaming=%u",
+                        avdtp_subevent_signaling_accept_get_is_initiator(packet), media_endpoint_is_streaming(&media_tracker));
                     stream_recovery_start_accepted(&stream_recovery, media_endpoint_is_streaming(&media_tracker));
                     if (finish_scan_avdtp_codec){
                         a2dp_demo_timer_start(&media_tracker);
@@ -2173,20 +2209,10 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                     }
                     break;
                 case AVDTP_SI_SUSPEND: {
-                    bool restart = stream_recovery_suspend_accepted(&stream_recovery,
-                        avdtp_subevent_signaling_accept_get_is_initiator(packet) != 0);
                     printf("Stream paused.\n");
-                    // Cancel recovery timer — suspend response arrived
-                    stream_recovery_reset(&stream_recovery);
-                    btstack_run_loop_remove_timer(&suspend_recovery_timer);
+                    external_control_diagnostic("Media SUSPEND accepted: initiator=%u; waiting for accepted START",
+                        avdtp_subevent_signaling_accept_get_is_initiator(packet));
                     a2dp_demo_timer_pause(&media_tracker);
-                    if (restart) {
-                        printf("Resuming stream after local suspend recovery...\n");
-                        uint8_t status = avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
-                        if (status != ERROR_CODE_SUCCESS) {
-                            printf("Recovery start failed (status %u); waiting for stream start\n", status);
-                        }
-                    }
                     break;
                 }
                 case AVDTP_SI_ABORT:
@@ -2205,6 +2231,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                 !avdtp_subevent_signaling_reject_get_is_initiator(packet)) break;
             signal_identifier = avdtp_subevent_signaling_reject_get_signal_identifier(packet);
             printf("Rejected %s\n", avdtp_si2str(signal_identifier));
+            external_control_diagnostic("Media signaling rejected: signal=%u", signal_identifier);
             // A rejected START leaves the endpoint OPEN, even with signaling connected.
             if (signal_identifier == AVDTP_SI_SUSPEND || signal_identifier == AVDTP_SI_START) {
                 a2dp_demo_timer_pause(&media_tracker);
@@ -2216,6 +2243,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                 !avdtp_subevent_signaling_general_reject_get_is_initiator(packet)) break;
             signal_identifier = avdtp_subevent_signaling_general_reject_get_signal_identifier(packet);
             printf("Rejected %s\n", avdtp_si2str(signal_identifier));
+            external_control_diagnostic("Media signaling general reject: signal=%u", signal_identifier);
             if (signal_identifier == AVDTP_SI_SUSPEND || signal_identifier == AVDTP_SI_START) {
                 a2dp_demo_timer_pause(&media_tracker);
             }

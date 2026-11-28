@@ -173,6 +173,7 @@ int main(int argc,char **argv){
   if(!result)result=audio_slot_buffer_self_test();
   if(!result)result=codec_self_test();
   if(!result)result=aaceld_packetizer_self_test();
+  if(!result)result=audio_media_send_wait_self_test();
   if(!result)result=if820_chipset_self_test();
   if(!result)result=aacp_self_test();
   if(!result)result=heart_rate_self_test();

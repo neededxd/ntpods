@@ -463,6 +463,53 @@ matching/resampling remains unimplemented and longer runs may still need
 occasional reprime. The original one-second restart mechanism and this short
 buffer-underrun case must be distinguished when evaluating further reports.
 
+## Playback stops while controls remain connected: 28 November 2026
+
+The supplied seven-minute log contains no failed media sends. A separate live
+log then records `Media stalled: codec=4 last_status=0x00` at 12:41:01 UTC,
+followed by `bt_streaming=false`; microphone and control traffic continue.
+Playback never resumes by itself. Reconnecting through the main app's
+`repair_connection` command restores streaming, and the user confirms sound
+in both earbuds. No pairing reset or firmware update was needed.
+
+The host's old watchdog treats about 110 ms without a CAN_SEND callback as a
+reason to discard the encoded packet, reset AAC-ELD/RTP state and stop the
+playback timer before attempting SUSPEND. A failed or rejected SUSPEND, a
+missing response, or a failed recovery START can then leave playback stopped.
+Those outcome messages were only printed to discarded stdout, so the live log
+cannot establish which recovery branch failed. Zero send errors distinguish
+this incident from a packet rejected by the media-send API; the original cause
+of the delayed callback remains unknown.
+
+The correction retains the pending encoded packet and the accepted START,
+re-requesting CAN_SEND at bounded intervals while the current media endpoint
+remains STREAMING. Successful delivery continues the original codec and RTP
+sequence. Actual peer SUSPEND, endpoint closure and disconnect still stop
+playback. Wait/recovery duration and signaling diagnostics make future failures
+visible in the app's Debug log. A notification retry cannot create missing
+Bluetooth credits or repair a genuinely failed radio link.
+
+The full host build/self-tests and stream authorization tests passed. The new
+regression exercises the production pending-send branch with 350 ms of delayed
+readiness, checks exact packet/pending-unit/encoder/sequence preservation, then
+uses the real AAC-ELD send-completion path to verify exactly-once delivery and
+RTP advancement. It also covers synchronous callbacks, late callbacks after
+peer cancellation, bounded retry pacing and timer wrap. Existing packet-size,
+codec, START-buffer, microphone and heart-rate tests remain passing.
+
+Installed the updated host through the main app's user installer with all 577
+payload files verified and settings/pairing retained. The installed host SHA-256
+is `A2DC4F079E9BF4BAE49FD5358FF2440455B8ACC3C3511F3345CB009C2799394A`.
+Playback, microphone and volume synchronization reconnected; the user confirmed
+clear audio in both earbuds after installation. The firmware and separately
+retained standalone installation were unchanged. This short live check and the
+deterministic delayed-callback tests do not establish long-term radio reliability.
+
+The earlier attachment also contains one 10 ms underrun and one 100 ms host
+queue-overflow loss. These are distinct from the persistent stopped-stream
+failure; this correction does not claim to eliminate scheduling delays,
+wireless interference or the independent-clock drift documented above.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.
