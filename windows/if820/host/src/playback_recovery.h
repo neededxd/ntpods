@@ -160,18 +160,26 @@ static inline playback_recovery_reason_t playback_recovery_observe_host(
     else if ((uint32_t)(now - guard->healthy_since) >= PLAYBACK_RECOVERY_HEALTHY_MS)
         guard->backoff_step = 0;
 
-    // A lost current send is actionable even during startup. The loss trigger
-    // excludes the first 3 s and never counts damage observed during warmup.
+    // A lost current send is actionable even during startup. Ordinary startup
+    // excludes the first 3 s of loss. After a committed recovery, however, a
+    // second transport burst during that grace period can strand the receiver
+    // again even when sends subsequently resume. Retain that damage once a
+    // recent send wait corroborates it, and latch through the existing cooldown.
+    // backoff_step survives stream resets and clears after 120 healthy seconds;
+    // it also covers a reconnect that takes longer than the cooldown itself.
+    // Host-only startup loss keeps its exclusion; no new wait means no exception.
     if (pending_wait_ms >= PLAYBACK_RECOVERY_LONG_WAIT_MS)
         guard->pending_reason = PLAYBACK_RECOVERY_LONG_WAIT;
-    if (sample_rate && (uint32_t)(now - guard->stream_started_at) >= PLAYBACK_RECOVERY_WARMUP_MS) {
+    bool warmed_up = (uint32_t)(now - guard->stream_started_at) >= PLAYBACK_RECOVERY_WARMUP_MS;
+    bool recovering_transport = guard->backoff_step != 0 && guard->recent_wait;
+    if (sample_rate && (warmed_up || recovering_transport)) {
         uint32_t threshold = (uint32_t)(((uint64_t)sample_rate + 4u) / 5u); // ceil(200 ms)
         playback_recovery_add_damage(guard, now, new_dropped, new_clipped, threshold);
         if (guard->pending_reason == PLAYBACK_RECOVERY_NONE && guard->recent_wait &&
             guard->window_dropped >= threshold && guard->window_clipped >= threshold)
             guard->pending_reason = PLAYBACK_RECOVERY_LOSS;
         uint32_t host_drop_threshold = (uint32_t)(((uint64_t)sample_rate + 9u) / 10u); // ceil(100 ms)
-        if (guard->pending_reason == PLAYBACK_RECOVERY_NONE && guard->recent_host &&
+        if (warmed_up && guard->pending_reason == PLAYBACK_RECOVERY_NONE && guard->recent_host &&
             guard->window_dropped >= host_drop_threshold && guard->window_clipped >= threshold)
             guard->pending_reason = PLAYBACK_RECOVERY_HOST_LOSS;
     }

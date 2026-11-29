@@ -1678,18 +1678,33 @@ static bool automatic_disconnect_peer(uint32_t now) {
 
 static bool (*automatic_recovery_disconnect)(uint32_t) = automatic_disconnect_peer;
 
+static const char *automatic_recovery_reason(playback_recovery_reason_t reason) {
+    return reason == PLAYBACK_RECOVERY_LONG_WAIT ? "prolonged media send stall" :
+        reason == PLAYBACK_RECOVERY_HOST_LOSS ? "host playback backlog and clock disruption" :
+        "audio queue exhausted after transport stalls";
+}
+
 static bool automatic_recovery_step(uint32_t now, bool armed, uint32_t wait_ms,
                                     uint64_t dropped, uint64_t clipped, uint32_t rate,
                                     uint32_t host_gap_ms, bool new_bridge_pcm_loss) {
+    bool was_pending = automatic_recovery.pending_reason != PLAYBACK_RECOVERY_NONE;
     playback_recovery_reason_t reason = playback_recovery_observe_host(&automatic_recovery,
         now, armed, wait_ms, dropped, clipped, rate, host_gap_ms, new_bridge_pcm_loss);
+    if (!was_pending && automatic_recovery.pending_reason != PLAYBACK_RECOVERY_NONE &&
+        automatic_recovery.cooldown_active) {
+        external_control_diagnostic("Automatic playback recovery: retry pending (%s); stream_age=%ums retry_in=%ums window_drop=%llu window_clip=%llu",
+            automatic_recovery_reason(automatic_recovery.pending_reason),
+            now - automatic_recovery.stream_started_at,
+            automatic_recovery.cooldown_ms - (now - automatic_recovery.cooldown_started_at),
+            (unsigned long long)automatic_recovery.window_dropped,
+            (unsigned long long)automatic_recovery.window_clipped);
+    }
     if (reason == PLAYBACK_RECOVERY_NONE || !automatic_recovery_disconnect(now)) return false;
     uint64_t window_dropped = automatic_recovery.window_dropped;
     uint64_t window_clipped = automatic_recovery.window_clipped;
     playback_recovery_commit(&automatic_recovery, now);
     external_control_diagnostic("Automatic playback recovery: %s; wait=%ums dropped_frames=%llu clipped_frames=%llu window_drop=%llu window_clip=%llu host_gap=%ums; reconnecting saved AirPods",
-        reason == PLAYBACK_RECOVERY_LONG_WAIT ? "prolonged media send stall" :
-        reason == PLAYBACK_RECOVERY_HOST_LOSS ? "host playback backlog and clock disruption" : "audio queue exhausted after transport stalls",
+        automatic_recovery_reason(reason),
         wait_ms, (unsigned long long)dropped, (unsigned long long)clipped,
         (unsigned long long)window_dropped, (unsigned long long)window_clipped, host_gap_ms);
     return true;
@@ -1844,7 +1859,32 @@ int audio_auto_recovery_self_test(void) {
     RECOVERY_CHECK(!automatic_recovery_observe_bridge(76000, false, false, 1000, 25000, 100000, 48000, 234, &bridge));
     RECOVERY_CHECK(!automatic_recovery_observe_bridge(80000, true, true, 0, 35000, 120000, 48000, 234, &bridge));
     RECOVERY_CHECK(automatic_test_disconnects == 2 && automatic_recovery.pending_reason == PLAYBACK_RECOVERY_NONE);
-    puts("Automatic playback recovery production dispatch: radio/host captures, exact bridge loss, freshness, resets, cooldown, Stop: PASS");
+    // 29 Nov 19:52: recovery succeeds, then the newly accepted stream suffers
+    // another damaging transport burst entirely inside its first three seconds.
+    // Real reader arrivals remain fresh; historical bridge loss is not damage.
+    memset(&automatic_recovery, 0, sizeof(automatic_recovery));
+    memset(&automatic_input, 0, sizeof(automatic_input));
+    automatic_test_disconnects = 0;
+    bridge.playback_evicted_frames = 114720;
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(0, true, true, 0, 6960, 13677, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(12000, true, false, 100, 6960, 13677, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_recovery_observe_bridge(13032, true, false, 30, 19632, 23322, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_test_disconnects == 1);
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(13415, false, true, 0, 19632, 23322, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(20823, true, true, 0, 19632, 23322, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(21146, true, false, 102, 19632, 23322, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(21824, true, false, 0, 30096, 32826, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(22825, true, false, 0, 36720, 39114, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_recovery.pending_reason == PLAYBACK_RECOVERY_LOSS);
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(23825, true, false, 0, 37248, 39738, 48000, 0, &bridge));
+    for (uint32_t now = 23829; now < 28032; now += 4)
+        RECOVERY_CHECK(!automatic_recovery_observe_bridge(now, true, false, 0, 37248, 39738, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_recovery_observe_bridge(28032, true, false, 0, 37248, 39738, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_test_disconnects == 2 && automatic_recovery.cooldown_ms == 30000);
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(30000, true, true, 0, 37248, 39738, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(90000, true, false, 0, 37248, 39738, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_test_disconnects == 2);
+    puts("Automatic playback recovery production dispatch: radio/host captures, damaged reconnect, exact bridge loss, freshness, resets, cooldown, Stop: PASS");
     result = 0;
 done:
     automatic_recovery = saved;

@@ -39,6 +39,131 @@ static int test_short_wait_and_warmup(void) {
     return 0;
 }
 
+static int test_recorded_reconnect_loss(void) {
+    playback_recovery_t guard = {0};
+    // 29 Nov 19:52 capture, with times relative to 19:52:00. The bridge's
+    // lifetime loss counter was already 114720 and did not increase here.
+    const uint64_t bridge_lost = 114720;
+    playback_recovery_reset_stream(&guard, 0, bridge_lost + 6960, 13677);
+    CHECK(playback_recovery_observe(&guard, 12770, true, 100, bridge_lost + 15600, 20106, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe(&guard, 13032, true, 30, bridge_lost + 19632, 23322, 48000) == PLAYBACK_RECOVERY_LOSS);
+    playback_recovery_commit(&guard, 13032);
+    CHECK(guard.cooldown_ms == 15000 && guard.backoff_step == 1);
+
+    // The replacement stream accepted START at 20.823, then suffered 206 ms
+    // and 120 ms waits. Keep the last known counters at those wait events;
+    // the following one-second reports provide the measured loss totals.
+    playback_recovery_reset_stream(&guard, 20823, bridge_lost + 19632, 23322);
+    CHECK(playback_recovery_observe(&guard, 21250, true, 206, bridge_lost + 19632, 23322, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe(&guard, 21585, true, 120, bridge_lost + 19632, 23322, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe(&guard, 21824, true, 0, bridge_lost + 30096, 32826, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE); // clipped: 9504 < 9600
+    CHECK(playback_recovery_observe(&guard, 22825, true, 0, bridge_lost + 36720, 39114, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_LOSS);
+    CHECK(playback_recovery_observe(&guard, 23825, true, 0, bridge_lost + 37248, 39738, 48000) == PLAYBACK_RECOVERY_NONE);
+    // Successful sends and expiration of the short evidence window do not
+    // erase severe damage to the replacement stream while cooldown runs.
+    CHECK(playback_recovery_observe(&guard, 28031, true, 0, bridge_lost + 37248, 39738, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe(&guard, 28032, true, 0, bridge_lost + 37248, 39738, 48000) == PLAYBACK_RECOVERY_LOSS);
+    playback_recovery_commit(&guard, 28032);
+    CHECK(guard.cooldown_ms == 30000 && guard.backoff_step == 2);
+    playback_recovery_reset_stream(&guard, 28033, bridge_lost + 37248, 39738);
+    CHECK(playback_recovery_observe(&guard, 58032, true, 0, bridge_lost + 37248, 39738, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE); // no lifetime replay
+    return 0;
+}
+
+static int commit_first_recovery(playback_recovery_t *guard) {
+    playback_recovery_reset_stream(guard, 0, 0, 0);
+    CHECK(playback_recovery_observe(guard, 0, true, 1000, 0, 0, 48000) == PLAYBACK_RECOVERY_LONG_WAIT);
+    playback_recovery_commit(guard, 0);
+    CHECK(guard->backoff_step == 1 && guard->cooldown_ms == 15000);
+    return 0;
+}
+
+static int test_reconnect_warmup_exclusions(void) {
+    playback_recovery_t guard = {0};
+    // Initial startup retains its existing warmup even for a large radio
+    // episode: only a committed automatic recovery enables probation.
+    playback_recovery_reset_stream(&guard, 0, 114720, 23322);
+    CHECK(playback_recovery_observe(&guard, 2999, true, 206, 132336, 39738, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe(&guard, 3000, true, 0, 132336, 39738, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE && !guard.window_dropped && !guard.window_clipped);
+
+    guard = (playback_recovery_t){0};
+    CHECK(commit_first_recovery(&guard) == 0);
+    playback_recovery_reset_stream(&guard, 5000, 114720, 23322);
+    // Host-only damage remains excluded throughout warmup, even immediately
+    // before its end. It must not leak into the regular host-loss detector.
+    CHECK(playback_recovery_observe_host(&guard, 7999, true, 99, 132336, 39738, 48000, 234, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_host(&guard, 8000, true, 0, 132336, 39738, 48000, 4, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_host(&guard, 15000, true, 0, 132336, 39738, 48000, 4, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+
+    playback_recovery_reset_stream(&guard, 16000, 132336, 39738);
+    CHECK(playback_recovery_observe(&guard, 16001, true, 100, 132336, 39738, 48000) == PLAYBACK_RECOVERY_NONE);
+    // A wait older than two seconds cannot authorize fresh warmup damage.
+    CHECK(playback_recovery_observe(&guard, 18002, true, 0, 141936, 49338, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(!guard.recent_wait && guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe(&guard, 19000, true, 0, 141936, 49338, 48000) == PLAYBACK_RECOVERY_NONE);
+    return 0;
+}
+
+static int test_reconnect_warmup_cancellation(void) {
+    for (unsigned disarm = 0; disarm < 2; disarm++) {
+        playback_recovery_t guard = {0};
+        CHECK(commit_first_recovery(&guard) == 0);
+        playback_recovery_reset_stream(&guard, 5000, 0, 0);
+        CHECK(playback_recovery_observe(&guard, 5100, true, 120, 9600, 9600, 48000) == PLAYBACK_RECOVERY_NONE);
+        CHECK(guard.pending_reason == PLAYBACK_RECOVERY_LOSS);
+        if (disarm) {
+            // Stop / peer SUSPEND / no current USB playback wins over pending.
+            CHECK(playback_recovery_observe(&guard, 5200, false, 120, 9600, 9600, 48000) == PLAYBACK_RECOVERY_NONE);
+        } else {
+            // An explicit START/gain boundary cancels stale stream evidence.
+            playback_recovery_reset_stream(&guard, 5200, 9600, 9600);
+        }
+        CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE && guard.backoff_step == 1);
+        CHECK(playback_recovery_observe(&guard, 15000, true, 0, 9600, 9600, 48000) == PLAYBACK_RECOVERY_NONE);
+        CHECK(playback_recovery_observe(&guard, 18000, true, 0, 9600, 9600, 48000) == PLAYBACK_RECOVERY_NONE);
+    }
+    return 0;
+}
+
+static int test_reconnect_delayed_start_and_backoff(void) {
+    playback_recovery_t guard = {0};
+    CHECK(commit_first_recovery(&guard) == 0);
+    // A slow reconnect can finish after the first cooldown. Probation belongs
+    // to recent recovery history, not solely to an active cooldown timer.
+    playback_recovery_reset_stream(&guard, 16000, 0, 0);
+    CHECK(playback_recovery_observe(&guard, 16001, true, 120, 9600, 9600, 48000) == PLAYBACK_RECOVERY_LOSS);
+    playback_recovery_commit(&guard, 16001);
+    CHECK(guard.cooldown_ms == 30000 && guard.backoff_step == 2);
+    playback_recovery_reset_stream(&guard, 16002, 9600, 9600);
+    CHECK(playback_recovery_observe(&guard, 16003, true, 120, 19200, 19200, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_LOSS);
+    CHECK(playback_recovery_observe(&guard, 46000, true, 0, 19200, 19200, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe(&guard, 46001, true, 0, 19200, 19200, 48000) == PLAYBACK_RECOVERY_LOSS);
+    playback_recovery_commit(&guard, 46001);
+    CHECK(guard.cooldown_ms == 60000 && guard.backoff_step == 2);
+    playback_recovery_reset_stream(&guard, 46002, 19200, 19200);
+    CHECK(playback_recovery_observe(&guard, 46003, true, 120, 28800, 28800, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe(&guard, 106000, true, 0, 28800, 28800, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe(&guard, 106001, true, 0, 28800, 28800, 48000) == PLAYBACK_RECOVERY_LOSS);
+    playback_recovery_commit(&guard, 106001);
+    CHECK(guard.cooldown_ms == 60000 && guard.backoff_step == 2); // capped
+
+    playback_recovery_reset_stream(&guard, 106002, 28800, 28800);
+    CHECK(playback_recovery_observe(&guard, 226001, true, 0, 28800, 28800, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.backoff_step == 2);
+    CHECK(playback_recovery_observe(&guard, 226002, true, 0, 28800, 28800, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.backoff_step == 0);
+    playback_recovery_reset_stream(&guard, 226003, 28800, 28800);
+    CHECK(playback_recovery_observe(&guard, 226004, true, 120, 38400, 38400, 48000) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE); // ordinary warmup again
+    return 0;
+}
+
 static int test_window_and_both_counters(void) {
     playback_recovery_t guard = {0};
     playback_recovery_reset_stream(&guard, 0, 0, 0);
@@ -181,7 +306,9 @@ static int test_cooldown_wrap_and_healthy_interruptions(void) {
     CHECK(playback_recovery_observe(&guard, epoch + 330000u, false, 0, 1, 0, 48000) == PLAYBACK_RECOVERY_NONE);
     CHECK(playback_recovery_observe(&guard, epoch + 500000u, true, 0, 1, 0, 48000) == PLAYBACK_RECOVERY_NONE);
     CHECK(guard.backoff_step == 2 && guard.stream_started_at == epoch + 500000u);
-    CHECK(playback_recovery_observe(&guard, epoch + 500001u, true, 120, 9601, 9600, 48000) == PLAYBACK_RECOVERY_NONE);
+    // The unarmed period did not earn 120 s of healthy media, so another
+    // transport-backed failure is still actionable during the new warmup.
+    CHECK(playback_recovery_observe(&guard, epoch + 500001u, true, 120, 9601, 9600, 48000) == PLAYBACK_RECOVERY_LOSS);
     return 0;
 }
 
@@ -296,11 +423,13 @@ static int test_host_rates_wrap_and_cooldown(void) {
 }
 
 int main(void) {
-    if (test_recorded_loss() || test_short_wait_and_warmup() || test_window_and_both_counters() ||
+    if (test_recorded_reconnect_loss() || test_reconnect_warmup_exclusions() ||
+        test_reconnect_warmup_cancellation() || test_reconnect_delayed_start_and_backoff() ||
+        test_recorded_loss() || test_short_wait_and_warmup() || test_window_and_both_counters() ||
         test_cooldown_and_cancel() || test_resets_rates_and_wrap() || test_dense_history() ||
         test_rate_thresholds_and_huge_deltas() || test_cooldown_wrap_and_healthy_interruptions() ||
         test_recorded_host_loss() || test_host_benign_gaps_and_thresholds() ||
         test_host_window_warmup_and_reset() || test_host_rates_wrap_and_cooldown()) return 1;
-    puts("Playback recovery: Bluetooth and host-loss recordings, benign stalls/short waits, warmup, rolling evidence, cooldown, stop/reset/rates and clock wrap: PASS");
+    puts("Playback recovery: Bluetooth/host recordings, reconnect probation, startup/host exclusions, rolling evidence, bounded cooldown, stop/reset/rates and clock wrap: PASS");
     return 0;
 }

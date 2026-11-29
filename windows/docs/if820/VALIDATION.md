@@ -822,6 +822,53 @@ Startup reader-loss counters remained constant after playback began. No test
 tone or microphone recording was made; duplex capture and long-duration
 recovery with this optimized firmware have not been re-tested.
 
+## Repeated transport damage during reconnect (29 November 2026)
+
+The supplied 19:47-19:52 UTC capture shows one automatic recovery at
+19:52:13.032, followed by an accepted START at 19:52:20.823. During the new
+stream's first three seconds, media waits reached 206 ms and 120 ms; local
+PCM loss rose by 17,616 frames (367 ms), and clipped pacing allowance rose
+by 16,416 frames (342 ms). These measures overlap and are not additive.
+The old guard advanced its counter baselines but discarded this entire
+burst during its three-second startup grace. Nothing remained pending when
+the first recovery's 15-second cooldown expired. Later RTP submissions
+continued, which cannot establish whether the AirPods were audibly playing.
+
+After a committed automatic recovery, the guard now retains warmup damage
+corroborated by a recent media send wait. It uses the existing 200 ms PCM-loss
+and 200 ms clipped-allowance thresholds, with a wait of at least 100 ms in
+the preceding two seconds. A qualifying burst remains pending through
+cooldown even if sends resume. The existing recovery history identifies this
+period even when reconnection takes longer than the cooldown; 120 seconds of
+healthy streaming clears that history. Initial startup and host-only warmup
+damage retain their grace period. Stop, SUSPEND, stale USB input and explicit
+stream boundaries still cancel pending evidence. The 15/30/60-second retry
+limits, saved bond, codec quality and normal buffer target are unchanged.
+A new diagnostic reports a pending retry's cause, stream age and remaining
+cooldown, once per detection.
+
+The recorded reconnect regression failed against the original header and
+passes with the fix. The production bridge observer/dispatch fixture also
+replays the burst, verifies a second disconnect at cooldown expiry, and
+checks that unchanged lifetime counters do not cause another retry. Tests
+cover initial/host-only startup exclusions, stale wait evidence, cancellation,
+slow reconnection, capped escalation and restoration of ordinary startup
+protection after healthy playback. The complete Release/LTO host build,
+codec/control self-tests, clock simulations and BTstack shutdown tests pass.
+
+Installed at 20:02:47 UTC (22:02 local), with all 577 payload files verified
+and a rollback backup. Installed host SHA-256:
+`70583B3DDCFEAA6DB03A26871E23155F567684A0E063423B4EF93B3054163FF4`.
+No firmware update was needed. At 20:03:26 UTC the app reported connected
+IF820 audio, both earbud batteries and active hardware-volume synchronization.
+Playback counters through 20:03:50 showed zero local drops, underruns, clipped
+allowance and send errors. The user answered the range/return test request
+with "Audio returned and stayed working." The observed post-install log did
+not reproduce the severe reconnect burst or a second automatic retry; that
+specific path is covered by the regression replay, not a claimed physical
+fault injection. Microphone capture and heart-rate monitoring were inactive
+during this check.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.
