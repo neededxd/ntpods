@@ -33,6 +33,8 @@ mod micpipe;
 mod rename;
 mod volume;
 mod conv_duck;
+#[cfg(test)]
+mod optimization_bench;
 
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};

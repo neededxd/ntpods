@@ -3,8 +3,23 @@ set(PICO_BOARD pico CACHE STRING "RP2040 target")
 include(${PICO_SDK_PATH}/external/pico_sdk_import.cmake)
 project(ntpods_if820_bridge C CXX ASM)
 set(CMAKE_C_STANDARD 11)
+if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_CONFIGURATION_TYPES)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT lto_supported OUTPUT lto_error LANGUAGES C CXX)
+    if(NOT lto_supported)
+        message(FATAL_ERROR "Release firmware requires C/C++ LTO support: ${lto_error}")
+    endif()
+endif()
 pico_sdk_init()
 add_executable(ntpods_if820_bridge main.c audio.c usb_descriptors.c)
+# SDK and TinyUSB interface sources are compiled as part of this target too.
+# Keep Debug and the SDK's separate boot-stage assembly target unchanged.
+set_property(TARGET ntpods_if820_bridge PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+# GNU --wrap is applied after LTO. Keep the SDK's C library entry points visible
+# to the linker, including references introduced later by non-LTO newlib code.
+foreach(symbol puts putchar)
+    target_link_options(ntpods_if820_bridge PRIVATE "$<$<CONFIG:Release>:LINKER:--undefined=__wrap_${symbol}>")
+endforeach()
 target_include_directories(ntpods_if820_bridge PRIVATE ${CMAKE_CURRENT_LIST_DIR})
 target_compile_definitions(ntpods_if820_bridge PRIVATE PICO_STDIO_UART=0 PICO_STDIO_USB=0)
 target_compile_options(ntpods_if820_bridge PRIVATE -Wall -Wextra -Werror)

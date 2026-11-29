@@ -154,6 +154,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\Stage-App.ps1
 
 `Build-Host.ps1` writes the new host into this project's `dist` folder, leaving the standalone executable untouched. `Build-WinUI.ps1` uses Visual Studio MSBuild because WinUI PRI generation needs its .NET Framework task host. `Stage-App.ps1` verifies the pinned FFmpeg archive and runtime DLLs, checks the complete staged WinUI file set, copies the final daemon, and writes `dist/app-manifest.json` and `dist/SHA256SUMS.txt` from the actual outputs.
 
+Release builds enable link-time optimization (LTO) for the audio host, BTstack,
+FDK AAC, LDAC, and both RP2040 firmware images. The firmware retains `-O3`;
+the host retains `/O2` and precise floating-point arithmetic. Use
+`Build-Daemon.ps1` for the daemon's complete release build: it enables MSVC
+LTO for the native C shim and bundled SQLite alongside Cargo's Rust LTO.
+Direct Cargo commands still use the Rust release profile, but do not enable
+those additional native C flags. See [Rust optimization measurements](RUST-OPTIMIZATION.md)
+for the selected optimization level and a reproducible comparison.
+WinUI remains an optimized .NET Release build. Prebuilt vendor radio firmware
+and runtime DLLs are not recompiled, and Debug builds keep their existing settings.
+
 Build output layout:
 
 ```text

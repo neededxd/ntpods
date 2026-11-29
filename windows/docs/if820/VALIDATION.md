@@ -757,6 +757,71 @@ No microphone recording was saved. Automated visual inspection was stopped
 with Escape. The user continued adjusting the control afterward, and subsequent
 gain changes were reflected in both host reports and the saved preference.
 
+## Release link-time optimization (29 November 2026)
+
+Release builds now enable CMake IPO for the IF820 host, BTstack, FDK AAC,
+LDAC, the RP2040 bridge and the RAM backup utility. Actual compiler commands
+confirm `/O2 /GL /fp:precise` on Windows and `-O3 -flto=auto` for firmware
+C/C++ sources, including the SDK and TinyUSB. Debug flags and boot-stage
+assembly are unchanged. The firmware retains SDK libc wrapper entry points
+that GNU `--wrap` resolves after LTO; otherwise whole-program elimination
+would remove definitions needed by non-LTO library code.
+
+The host's full codec/control self-tests, clock simulations, recovery tests
+and graceful-shutdown integration tests passed against the optimized binaries.
+Both firmware build scripts passed. ELF inspection confirmed the application
+audio callbacks survived optimization and there were no unresolved symbols.
+The bridge UF2 targets RP2040 flash; the backup UF2 remains entirely in SRAM.
+Firmware framing/gain tests, 45 daemon tests, 30 flash-helper checks, 59 mocked
+firmware-transition checks and the WinUI contracts passed. The rebuilt WinUI
+assembly embeds the verified 111-file setup bundle containing the LTO firmware.
+The portable package was rebuilt with 577 payload files checked against the
+staged manifest. Existing compiler warnings remain; the WinUI build also reported
+an unavailable NuGet advisory lookup, without failing the cached-package build.
+
+| Build output | Before LTO | After LTO |
+| --- | ---: | ---: |
+| Windows audio host executable | 1,862,144 bytes | 1,828,864 bytes |
+| RP2040 bridge UF2 | 68,096 bytes | 95,744 bytes |
+| RP2040 RAM backup UF2 | 183,296 bytes | 203,776 bytes |
+
+LTO increases firmware size in this build; smaller code is not assumed.
+These are build and software checks, not a measured firmware/codec speedup.
+The daemon's separate optimization comparison is recorded in
+[RUST-OPTIMIZATION.md](RUST-OPTIMIZATION.md); its selected `opt-level = 3` used
+10.1-44.8% less median time in the tested protocol CPU paths, with a 36.3% larger
+executable than the `s` build using the same LTO settings. No optimized firmware has been
+flashed or installed during these initial build checks; the subsequent authorized
+installation and physical playback check are recorded below.
+
+### Installation and bridge update
+
+Installed the optimized app at 01:48:13 UTC on 29 November (03:48 local), with
+all 577 payload files verified and rollback backup
+`%LOCALAPPDATA%/NTPods/backups/20261129-034806-ab69de84`.
+Installed daemon SHA-256:
+`75B48AFB4C88A298F334AC6BB1461A8EF5DFE152B5541D796DEF39343FFBEC29`.
+Installed audio host SHA-256:
+`949EA71A4F9071519FB2E10984F43910EC381FE7620676A4EFFF73CE4B0DB2A5`.
+
+The app's firmware-update lease released audio before the reviewed IF820 was
+matched by serial and physical USB location, switched to BOOTSEL, and updated
+with bridge SHA-256
+`F65F6156836F471B3D7406A54F1781E6FC3BD65EA55F02EEA71C2AD4DA5AB03B`.
+USB audio/serial enumeration returned successfully. This verifies the update
+transition and running device, not a separate flash byte readback. The radio
+firmware and saved AirPods pairing were retained; the standalone app remains
+available.
+
+The user confirmed clear normal playback in both earbuds. At 01:51:34 UTC,
+the installed app reported connected IF820 audio, both earbud batteries,
+active hardware-volume synchronization, microphone availability and fresh
+streaming heart-rate readings. During the observed post-reconnect playback,
+USB playback drops, UART overruns, host underruns and send errors stayed zero.
+Startup reader-loss counters remained constant after playback began. No test
+tone or microphone recording was made; duplex capture and long-duration
+recovery with this optimized firmware have not been re-tested.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

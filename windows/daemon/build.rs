@@ -19,5 +19,13 @@ fn main() {
     println!("cargo:rustc-link-lib=avcodec");
     println!("cargo:rustc-link-lib=avutil");
     println!("cargo:rustc-link-lib=swresample");
+    if std::env::var("PROFILE").as_deref() == Ok("release")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        // Rust LTO cannot extract MSVC /GL objects bundled inside SQLite's
+        // rlib. Link its original native archive directly for MSVC LTCG.
+        // libsqlite3-sys supplies the library search directory transitively.
+        println!("cargo:rustc-link-lib=static=sqlite3");
+    }
     println!("cargo:rerun-if-changed=src/eld_shim.c");
 }
