@@ -17,7 +17,8 @@ typedef enum {
     PLAYBACK_RECOVERY_NONE = 0,
     PLAYBACK_RECOVERY_LONG_WAIT,
     PLAYBACK_RECOVERY_LOSS,
-    PLAYBACK_RECOVERY_HOST_LOSS
+    PLAYBACK_RECOVERY_HOST_LOSS,
+    PLAYBACK_RECOVERY_QUEUE_COLLAPSE
 } playback_recovery_reason_t;
 
 typedef struct {
@@ -120,10 +121,12 @@ static inline void playback_recovery_add_damage(playback_recovery_t *guard,
 // water mark; new_bridge_pcm_loss likewise reports newly measured PCM loss.
 // Combined dropped counts genuine lost stereo frames (bridge + local queue),
 // excluding silence inserted for underruns, packet counts and HCI UART loss.
-static inline playback_recovery_reason_t playback_recovery_observe_host(
+// new_underrun reports a fresh transition from consuming queued PCM to
+// inserting silence. Startup prefill and earlier underruns do not qualify.
+static inline playback_recovery_reason_t playback_recovery_observe_output(
         playback_recovery_t *guard, uint32_t now, bool armed, uint32_t pending_wait_ms,
         uint64_t dropped, uint64_t clipped, uint32_t sample_rate,
-        uint32_t host_gap_ms, bool new_bridge_pcm_loss) {
+        uint32_t host_gap_ms, bool new_bridge_pcm_loss, bool new_underrun) {
     if (!guard->initialized || !armed || !guard->armed ||
         dropped < guard->last_dropped || clipped < guard->last_clipped ||
         (guard->sample_rate && guard->sample_rate != sample_rate)) {
@@ -170,11 +173,13 @@ static inline playback_recovery_reason_t playback_recovery_observe_host(
     // Host-only startup loss keeps its exclusion; no new wait means no exception.
     if (pending_wait_ms >= PLAYBACK_RECOVERY_LONG_WAIT_MS)
         guard->pending_reason = PLAYBACK_RECOVERY_LONG_WAIT;
-    bool warmed_up = (uint32_t)(now - guard->stream_started_at) >= PLAYBACK_RECOVERY_WARMUP_MS;
+    uint32_t stream_age = now - guard->stream_started_at;
+    bool warmed_up = stream_age >= PLAYBACK_RECOVERY_WARMUP_MS;
     bool recovering_transport = guard->backoff_step != 0 && guard->recent_wait;
     if (sample_rate && (warmed_up || recovering_transport)) {
         uint32_t threshold = (uint32_t)(((uint64_t)sample_rate + 4u) / 5u); // ceil(200 ms)
-        playback_recovery_add_damage(guard, now, new_dropped, new_clipped, threshold);
+        uint32_t collapse_threshold = (uint32_t)(((uint64_t)sample_rate * 3u + 9u) / 10u); // ceil(300 ms)
+        playback_recovery_add_damage(guard, now, new_dropped, new_clipped, collapse_threshold);
         if (guard->pending_reason == PLAYBACK_RECOVERY_NONE && guard->recent_wait &&
             guard->window_dropped >= threshold && guard->window_clipped >= threshold)
             guard->pending_reason = PLAYBACK_RECOVERY_LOSS;
@@ -182,8 +187,26 @@ static inline playback_recovery_reason_t playback_recovery_observe_host(
         if (warmed_up && guard->pending_reason == PLAYBACK_RECOVERY_NONE && guard->recent_host &&
             guard->window_dropped >= host_drop_threshold && guard->window_clipped >= threshold)
             guard->pending_reason = PLAYBACK_RECOVERY_HOST_LOSS;
+        // Repeated short stalls can fill the queue without a single long
+        // wait. If it then runs empty, the receiver can stay silent even
+        // as RTP submissions resume. Require both recent losses before
+        // acting on the underrun, which is otherwise handled by refill.
+        // Allow a full observation window after startup grace so that this
+        // rule cannot inherit loss collected during a reconnect's warmup.
+        if (new_underrun && stream_age >= PLAYBACK_RECOVERY_WARMUP_MS + PLAYBACK_RECOVERY_WINDOW_MS &&
+            guard->pending_reason == PLAYBACK_RECOVERY_NONE &&
+            guard->window_dropped >= collapse_threshold && guard->window_clipped >= collapse_threshold)
+            guard->pending_reason = PLAYBACK_RECOVERY_QUEUE_COLLAPSE;
     }
     return guard->cooldown_active ? PLAYBACK_RECOVERY_NONE : guard->pending_reason;
+}
+
+static inline playback_recovery_reason_t playback_recovery_observe_host(
+        playback_recovery_t *guard, uint32_t now, bool armed, uint32_t pending_wait_ms,
+        uint64_t dropped, uint64_t clipped, uint32_t sample_rate,
+        uint32_t host_gap_ms, bool new_bridge_pcm_loss) {
+    return playback_recovery_observe_output(guard, now, armed, pending_wait_ms, dropped, clipped,
+                                           sample_rate, host_gap_ms, new_bridge_pcm_loss, false);
 }
 
 // Legacy callers/tests keep the existing Bluetooth-only policy.

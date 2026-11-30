@@ -274,7 +274,7 @@ static int test_rate_thresholds_and_huge_deltas(void) {
     playback_recovery_reset_stream(&guard, 0, 0, 0);
     CHECK(playback_recovery_observe(&guard, 3000, true, 100, UINT64_MAX - 1, UINT64_MAX - 1, 48000) == PLAYBACK_RECOVERY_LOSS);
     CHECK(playback_recovery_observe(&guard, 3000, true, 0, UINT64_MAX, UINT64_MAX, 48000) == PLAYBACK_RECOVERY_LOSS);
-    CHECK(guard.damage_count == 1 && guard.window_dropped == 9600 && guard.window_clipped == 9600);
+    CHECK(guard.damage_count == 1 && guard.window_dropped == 14400 && guard.window_clipped == 14400);
     // A counter restarting while a request is pending is a new loss domain.
     CHECK(playback_recovery_observe(&guard, 3001, true, 0, 0, 0, 48000) == PLAYBACK_RECOVERY_NONE);
     CHECK(!guard.damage_count && guard.pending_reason == PLAYBACK_RECOVERY_NONE);
@@ -402,7 +402,7 @@ static int test_host_rates_wrap_and_cooldown(void) {
     const uint32_t epoch = UINT32_MAX - 1000u;
     playback_recovery_reset_stream(&guard, epoch, 0, 0);
     CHECK(playback_recovery_observe_host(&guard, epoch + 3000u, true, 0, UINT64_MAX, UINT64_MAX, 48000, 234, false) == PLAYBACK_RECOVERY_HOST_LOSS);
-    CHECK(guard.window_dropped == 9600 && guard.window_clipped == 9600);
+    CHECK(guard.window_dropped == 14400 && guard.window_clipped == 14400);
     playback_recovery_commit(&guard, epoch + 3000u);
     playback_recovery_reset_stream(&guard, epoch + 3001u, 0, 0);
     CHECK(playback_recovery_observe_host(&guard, epoch + 6001u, true, 0, 5760, 13844, 48000, 4, true) == PLAYBACK_RECOVERY_NONE);
@@ -422,6 +422,120 @@ static int test_host_rates_wrap_and_cooldown(void) {
     return 0;
 }
 
+static int test_recorded_queue_collapse(void) {
+    playback_recovery_t guard = {0};
+    const uint64_t baseline_drop = 259584 + 6528; // bridge + local lifetime losses
+    const uint64_t baseline_clip = 13395;
+    playback_recovery_reset_stream(&guard, 0, baseline_drop, baseline_clip);
+    CHECK(playback_recovery_observe_output(&guard, 3000, true, 0, baseline_drop, baseline_clip, 48000, 2, false, false) == PLAYBACK_RECOVERY_NONE);
+    // 30 Nov 18:14:52/53: queue fills across repeated short waits, without a
+    // new long wait, host scheduling interruption or bridge PCM eviction.
+    CHECK(playback_recovery_observe_output(&guard, 4001, true, 0, baseline_drop + 1680, baseline_clip, 48000, 2, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 5001, true, 0, baseline_drop + 21120, baseline_clip + 19105, 48000, 2, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(!guard.recent_wait && !guard.recent_host && guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+    // At 18:14:53.591 the queue runs empty after the damage. Last reported
+    // counters already suffice; the following report contains additional loss.
+    CHECK(playback_recovery_observe_output(&guard, 5207, true, 0, baseline_drop + 21120, baseline_clip + 19105, 48000, 2, false, true) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+    CHECK(playback_recovery_observe_output(&guard, 6003, true, 0, baseline_drop + 24048, baseline_clip + 21601, 48000, 2, false, false) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+    CHECK(!guard.cooldown_active); // caller has not accepted a recovery yet
+    playback_recovery_commit(&guard, 6003);
+    CHECK(guard.cooldown_ms == 15000 && guard.backoff_step == 1);
+    return 0;
+}
+
+static int test_queue_collapse_requires_fresh_underrun_and_both_losses(void) {
+    playback_recovery_t guard = {0};
+    playback_recovery_reset_stream(&guard, 0, 0, 0);
+    // Ordinary underflow and an old underflow do not authorize later damage.
+    CHECK(playback_recovery_observe_output(&guard, 5000, true, 0, 0, 0, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 5001, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 5002, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 5003, true, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+    // Each counter independently needs 300 ms. Neither is a substitute for
+    // the other, and a one-frame shortfall must remain below the threshold.
+    for (unsigned missing_drop = 0; missing_drop < 2; missing_drop++) {
+        playback_recovery_reset_stream(&guard, 4000, 0, 0);
+        uint64_t dropped = missing_drop ? 14399u : 14400u;
+        uint64_t clipped = missing_drop ? 14400u : 14399u;
+        CHECK(playback_recovery_observe_output(&guard, 9000, true, 0, dropped, clipped, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+        CHECK(playback_recovery_observe_output(&guard, 9001, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+        CHECK(playback_recovery_observe_output(&guard, 9002, true, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+    }
+    return 0;
+}
+
+static int test_queue_collapse_window_and_cancellation(void) {
+    for (unsigned expires = 0; expires < 2; expires++) {
+        playback_recovery_t guard = {0};
+        playback_recovery_reset_stream(&guard, 0, 0, 0);
+        CHECK(playback_recovery_observe_output(&guard, 5000, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+        CHECK(playback_recovery_observe_output(&guard, 7000 + expires, true, 0, 14400, 14400, 48000, 4, false, true) ==
+            (expires ? PLAYBACK_RECOVERY_NONE : PLAYBACK_RECOVERY_QUEUE_COLLAPSE));
+    }
+    for (unsigned disarm = 0; disarm < 2; disarm++) {
+        playback_recovery_t guard = {0};
+        CHECK(commit_first_recovery(&guard) == 0);
+        playback_recovery_reset_stream(&guard, 5000, 0, 0);
+        CHECK(playback_recovery_observe_output(&guard, 10000, true, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+        CHECK(guard.pending_reason == PLAYBACK_RECOVERY_QUEUE_COLLAPSE); // cooldown
+        if (disarm)
+            CHECK(playback_recovery_observe_output(&guard, 10001, false, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+        else
+            playback_recovery_reset_stream(&guard, 10001, 14400, 14400);
+        CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+        CHECK(playback_recovery_observe_output(&guard, 15000, true, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    }
+    return 0;
+}
+
+static int test_queue_collapse_warmup_and_probation(void) {
+    playback_recovery_t guard = {0};
+    playback_recovery_reset_stream(&guard, 0, 0, 0);
+    CHECK(playback_recovery_observe_output(&guard, 2999, true, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 3000, true, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 3001, true, 0, 28800, 28800, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 4999, true, 0, 28800, 28800, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 5000, true, 0, 28800, 28800, 48000, 4, false, true) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+
+    guard = (playback_recovery_t){0};
+    CHECK(commit_first_recovery(&guard) == 0);
+    playback_recovery_reset_stream(&guard, 5000, 0, 0);
+    CHECK(playback_recovery_observe_output(&guard, 6000, true, 100, 0, 0, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    // Transport probation retains 150 ms during warmup, below its own 200 ms
+    // threshold. The wait expires before the next loss, but that ring entry
+    // remains recent. It must not count toward warmed-up collapse evidence.
+    CHECK(playback_recovery_observe_output(&guard, 7999, true, 0, 7200, 7200, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 8001, true, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(!guard.recent_wait && guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+    // Another fresh 150 ms completes 300 ms entirely after warmup. Collapse
+    // still waits for a complete 2 s window beyond the startup grace period.
+    CHECK(playback_recovery_observe_output(&guard, 8002, true, 0, 21600, 21600, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 9999, true, 0, 21600, 21600, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 10000, true, 0, 21600, 21600, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+    // The latched reason survives successful sends until cooldown expires.
+    CHECK(playback_recovery_observe_output(&guard, 14999, true, 0, 21600, 21600, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 15000, true, 0, 21600, 21600, 48000, 4, false, false) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+    playback_recovery_commit(&guard, 15000);
+    CHECK(guard.cooldown_ms == 30000);
+    return 0;
+}
+
+static int test_queue_collapse_rates_and_wrap(void) {
+    const uint32_t rates[] = {1, 8000, 11025, 44100, 48000, 96000, UINT32_MAX};
+    for (unsigned i = 0; i < sizeof(rates) / sizeof(rates[0]); i++) {
+        playback_recovery_t guard = {0};
+        const uint32_t epoch = UINT32_MAX - 2000u;
+        uint64_t threshold = ((uint64_t)rates[i] * 3u + 9u) / 10u;
+        playback_recovery_reset_stream(&guard, epoch, 0, 0);
+        CHECK(playback_recovery_observe_output(&guard, epoch + 5000u, true, 0, threshold, threshold - 1, rates[i], 4, false, true) == PLAYBACK_RECOVERY_NONE);
+        CHECK(playback_recovery_observe_output(&guard, epoch + 5001u, true, 0, threshold, threshold, rates[i], 4, false, true) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+    }
+    return 0;
+}
+
 int main(void) {
     if (test_recorded_reconnect_loss() || test_reconnect_warmup_exclusions() ||
         test_reconnect_warmup_cancellation() || test_reconnect_delayed_start_and_backoff() ||
@@ -429,7 +543,10 @@ int main(void) {
         test_cooldown_and_cancel() || test_resets_rates_and_wrap() || test_dense_history() ||
         test_rate_thresholds_and_huge_deltas() || test_cooldown_wrap_and_healthy_interruptions() ||
         test_recorded_host_loss() || test_host_benign_gaps_and_thresholds() ||
-        test_host_window_warmup_and_reset() || test_host_rates_wrap_and_cooldown()) return 1;
-    puts("Playback recovery: Bluetooth/host recordings, reconnect probation, startup/host exclusions, rolling evidence, bounded cooldown, stop/reset/rates and clock wrap: PASS");
+        test_host_window_warmup_and_reset() || test_host_rates_wrap_and_cooldown() ||
+        test_recorded_queue_collapse() || test_queue_collapse_requires_fresh_underrun_and_both_losses() ||
+        test_queue_collapse_window_and_cancellation() || test_queue_collapse_warmup_and_probation() ||
+        test_queue_collapse_rates_and_wrap()) return 1;
+    puts("Playback recovery: Bluetooth/host/collapse recordings, fresh underruns, reconnect probation exclusions, rolling evidence, bounded cooldown, stop/reset/rates and clock wrap: PASS");
     return 0;
 }
