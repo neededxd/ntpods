@@ -29,13 +29,21 @@ add_library(ldac STATIC "${CODECS_ROOT}/ldacBT/libldac/src/ldaclib.c" "${CODECS_
 target_include_directories(ldac PUBLIC "${CODECS_ROOT}/ldacBT/libldac/inc")
 target_include_directories(ldac PRIVATE compat)
 target_compile_options(ldac PRIVATE /FI${CMAKE_CURRENT_LIST_DIR}/compat/compiler.h)
-add_executable(NTPods-IF820 src/main.c src/audio_bridge.c src/compat.c src/if820_chipset.c src/ntpods_protocol.c src/volume_sync.c src/heart_rate.c src/external_control.c src/att_bridge.c src/playback_probe.c src/aaceld_packetizer_test.c src/microphone_gain_test.c src/btstack/btstack_avdtp_source.c src/btstack/btstack_hci.c src/btstack/btstack_aacp.c src/btstack/aacp_mic_dec.c)
+set(RNNOISE_ROOT "${CMAKE_CURRENT_LIST_DIR}/third_party/rnnoise")
+add_library(rnnoise STATIC
+ "${RNNOISE_ROOT}/src/denoise.c" "${RNNOISE_ROOT}/src/rnn.c"
+ "${RNNOISE_ROOT}/src/rnn_data.c" "${RNNOISE_ROOT}/src/rnn_reader.c"
+ "${RNNOISE_ROOT}/src/pitch.c" "${RNNOISE_ROOT}/src/kiss_fft.c"
+ "${RNNOISE_ROOT}/src/celt_lpc.c")
+target_include_directories(rnnoise PUBLIC "${RNNOISE_ROOT}/include" PRIVATE "${RNNOISE_ROOT}/src")
+target_compile_definitions(rnnoise PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+add_executable(NTPods-IF820 src/main.c src/audio_bridge.c src/compat.c src/if820_chipset.c src/ntpods_protocol.c src/volume_sync.c src/heart_rate.c src/external_control.c src/att_bridge.c src/playback_probe.c src/aaceld_packetizer_test.c src/microphone_gain_test.c src/microphone_effects.c src/microphone_effects_test.c src/btstack/btstack_avdtp_source.c src/btstack/btstack_hci.c src/btstack/btstack_aacp.c src/btstack/aacp_mic_dec.c)
 target_include_directories(NTPods-IF820 PRIVATE src compat)
-target_link_libraries(NTPods-IF820 PRIVATE btstack fdk-aac ldac winmm)
+target_link_libraries(NTPods-IF820 PRIVATE btstack fdk-aac ldac rnnoise winmm)
 target_compile_definitions(btstack PUBLIC _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_definitions(NTPods-IF820 PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(NTPods-IF820 PRIVATE /UNDEBUG /we4013)
-set_property(TARGET NTPods-IF820 btstack fdk-aac ldac
+set_property(TARGET NTPods-IF820 btstack fdk-aac ldac rnnoise
  PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 set(NTPODS_HOST_OUTPUT_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../dist" CACHE PATH "Companion output folder")
 set_target_properties(NTPods-IF820 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${NTPODS_HOST_OUTPUT_DIRECTORY}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${NTPODS_HOST_OUTPUT_DIRECTORY}")

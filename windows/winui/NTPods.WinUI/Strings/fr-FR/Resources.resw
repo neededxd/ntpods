@@ -296,4 +296,25 @@
   <data name="Firmware_RetryHint" xml:space="preserve"><value>Consultez le message, reconnectez l’adaptateur si nécessaire, puis actualisez avant de réessayer.</value></data>
   <data name="Firmware_Recovery" xml:space="preserve"><value>Adaptateur vérifié en mode récupération — restauration du pont</value></data>
   <data name="Firmware_ConfirmSku" xml:space="preserve"><value>Il s’agit d’un adaptateur USB-A Ezurio 450-00185 IF820, pas d’une carte de développement ni d’une autre sonde.</value></data>
+  <data name="MicEffects_LowCut" xml:space="preserve"><value>Coupe-bas</value></data>
+  <data name="MicEffects_LowCutHint" xml:space="preserve"><value>Réduit les grondements graves. Réglez sur 0 Hz pour désactiver.</value></data>
+  <data name="MicEffects_Off" xml:space="preserve"><value>Désactivé</value></data>
+  <data name="MicEffects_Compressor" xml:space="preserve"><value>Compresseur</value></data>
+  <data name="MicEffects_CompressorHint" xml:space="preserve"><value>Atténue les voix fortes pour stabiliser le volume du microphone.</value></data>
+  <data name="MicEffects_Threshold" xml:space="preserve"><value>Seuil</value></data>
+  <data name="MicEffects_Ratio" xml:space="preserve"><value>Rapport</value></data>
+  <data name="MicEffects_NoiseSuppression" xml:space="preserve"><value>Réduction du bruit</value></data>
+  <data name="MicEffects_NoiseSuppressionHint" xml:space="preserve"><value>Réduit le bruit de fond lorsque vous parlez.</value></data>
+  <data name="MicEffects_Monitor" xml:space="preserve"><value>Écouter le microphone</value></data>
+  <data name="MicEffects_MonitorHint" xml:space="preserve"><value>Écoutez le microphone traité dans vos AirPods. Le Bluetooth ajoute un léger délai. L’écoute s’arrête lorsque vous quittez cette page.</value></data>
+  <data name="MicEffects_Meter" xml:space="preserve"><value>Niveau d’entrée du microphone</value></data>
+  <data name="MicEffects_Applying" xml:space="preserve"><value>Application des réglages du microphone…</value></data>
+  <data name="MicEffects_Unconfirmed" xml:space="preserve"><value>L’hôte n’a pas confirmé ces réglages. Les dernières valeurs reçues sont affichées.</value></data>
+  <data name="MicEffects_MonitorStarting" xml:space="preserve"><value>Démarrage de l’écoute du microphone…</value></data>
+  <data name="MicEffects_MonitorStopping" xml:space="preserve"><value>Arrêt de l’écoute du microphone…</value></data>
+  <data name="MicEffects_MonitorLive" xml:space="preserve"><value>Écoute du microphone traité</value></data>
+  <data name="MicEffects_MonitorOff" xml:space="preserve"><value>L’écoute est désactivée.</value></data>
+  <data name="MicEffects_MonitorUnavailable" xml:space="preserve"><value>Connectez vos AirPods via IF820 pour écouter.</value></data>
+  <data name="MicEffects_MonitorFailed" xml:space="preserve"><value>L’écoute s’est arrêtée : {0}</value></data>
+  <data name="MicEffects_MonitorEnableMic" xml:space="preserve"><value>Activez l’utilisation automatique du microphone ou démarrez le microphone pour l’écouter.</value></data>
 </root>

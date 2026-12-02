@@ -25,6 +25,7 @@ Each command is one ASCII JSON object followed by a newline. Optional `id` is an
 | `status` | `cmd` | Request a current status record; no separate acknowledgement. |
 | `raw_send` | `cmd`, `channel`, `data` | Queue a raw AACP or ATT control packet; external mode only. |
 | `mic_mode` | `cmd`, `auto`, `manual` | Set microphone policy. Effective intent is `manual || (auto && WindowsCaptureActive)`. |
+| `mic_effects` | `cmd`, `low_cut_hz`, `compressor`, `threshold_db`, `ratio`, `isolation` | Apply all five microphone settings together. Low cut accepts 0 (off) through 300 Hz, threshold −40 through 0 dBFS, and integer ratio 1 through 10. The two switches are booleans. Host status reports the accepted values in `mic_effects`. |
 | `volume_sync` | `cmd`, `enabled`; optional `volume` when enabled | Enable ownership with a raw AVRCP level 0..127, or renew existing ownership without `volume`. When disabled, omit `volume`. |
 | `volume` | `cmd`, `volume` | Queue a raw AVRCP level 0..127 while integrated volume ownership is available. This is not a Windows percentage. |
 | `anc` | `cmd`, `mode` | Queue listening mode 1=off, 2=ANC, 3=transparency, 4=adaptive. |

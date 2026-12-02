@@ -21,6 +21,8 @@ public sealed partial class VolumeCard : UserControl
     private bool _suppressVolume;
     private bool _micGainEditable;
     private int? _pendingMicGain;
+    private int? _awaitingMicGain;
+    private long _micGainAckUntil;
     private readonly DispatcherTimer _micGainTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
 
     public VolumeCard()
@@ -50,21 +52,27 @@ public sealed partial class VolumeCard : UserControl
             HardwareVolumeBar.Visibility = raw.HasValue ? Visibility.Visible : Visibility.Collapsed;
             HardwareVolumeStatus.Text = Localize.Get(HardwareVolumeReading.StatusKey(s));
             MicGainSection.Visibility = MicrophoneGain.Visible(s) ? Visibility.Visible : Visibility.Collapsed;
-            _micGainEditable = MicrophoneGain.Editable(s);
+            _micGainEditable = MicrophoneGain.Editable(s) && Client?.DongleFlashInProgress != true;
             MicGainSlider.IsEnabled = _micGainEditable;
             var micGain = MicrophoneGain.Value(s);
             if (!_micGainEditable)
             {
                 _micGainTimer.Stop();
                 _pendingMicGain = null;
+                _awaitingMicGain = null;
             }
-            // A snapshot arriving while dragging must not overwrite the edit.
-            if (_pendingMicGain is null)
+            if (_awaitingMicGain == micGain || Environment.TickCount64 >= _micGainAckUntil)
+                _awaitingMicGain = null;
+            // Hold the submitted value until acknowledged, including snapshots
+            // already queued before the debounce timer sent the new gain.
+            if (_pendingMicGain is null && _awaitingMicGain is null)
             {
                 MicGainSlider.Value = micGain ?? 0;
                 MicGainText.Text = micGain is int db ? MicrophoneGain.Format(db) : "--";
             }
             MicGainHint.Text = Localize.Get(micGain.HasValue ? "MicGain_Hint" : "MicGain_Unavailable");
+            MicProcessing.Client = Client;
+            MicProcessing.Update(s);
         }
         finally
         {
@@ -86,15 +94,36 @@ public sealed partial class VolumeCard : UserControl
         int db = (int)Math.Round(e.NewValue);
         MicGainText.Text = MicrophoneGain.Format(db);
         _pendingMicGain = db;
-        // Coalesce dragging before issuing a host command and persisting it.
-        _micGainTimer.Stop();
-        _micGainTimer.Start();
+        // Coalesce to a bounded live cadence, including continuous drags.
+        if (!_micGainTimer.IsEnabled) _micGainTimer.Start();
     }
 
     private void FlushMicGain()
     {
         _micGainTimer.Stop();
-        if (_micGainEditable && _pendingMicGain is int db) Client?.SetMicGain(db);
+        if (_micGainEditable && _pendingMicGain is int db && Client is not null)
+        {
+            _awaitingMicGain = db;
+            _micGainAckUntil = Environment.TickCount64 + 5000;
+            Client.SetMicGain(db);
+        }
         _pendingMicGain = null;
+    }
+
+    public void SetPageActive(bool active)
+    {
+        if (!active) FlushMicGain();
+        MicProcessing.SetPageActive(active);
+    }
+
+    public Task StopMonitoringAsync() => MicProcessing.StopMonitoringAsync();
+
+    public void DaemonDisconnected()
+    {
+        _micGainEditable = false;
+        _pendingMicGain = _awaitingMicGain = null;
+        _micGainTimer.Stop();
+        MicGainSlider.IsEnabled = false;
+        MicProcessing.DaemonDisconnected();
     }
 }

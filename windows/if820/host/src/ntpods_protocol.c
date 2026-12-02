@@ -28,6 +28,18 @@ static bool bool_value(const char **p, bool *out) {
     if (strncmp(*p,"false",5)==0) { *out=false; *p+=5; return true; }
     return false;
 }
+static bool signed_setting_value(const char **p, int *out) {
+    skip_space(p);
+    bool negative = **p == '-';
+    if (negative) ++*p;
+    if (**p < '0' || **p > '9') return false;
+    if (**p == '0' && (*p)[1] >= '0' && (*p)[1] <= '9') return false;
+    unsigned value = 0;
+    do { value = value * 10 + (unsigned)(*(*p)++ - '0'); if (value > 300) return false; }
+    while (**p >= '0' && **p <= '9');
+    *out = negative ? -(int)value : (int)value;
+    return true;
+}
 static int hex_digit(char c) {
     if (c>='0' && c<='9') return c-'0';
     if (c>='a' && c<='f') return c-'a'+10;
@@ -52,13 +64,14 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
     if (!line || !command) return false;
     memset(command,0,sizeof(*command));
     const char *p = line;
-    enum { CMD=1, MODE=2, ENABLED=4, CHANNEL=8, DATA=16, AUTO=32, MANUAL=64, ID=128, VOLUME=256, DB=512 };
+    enum { CMD=1, MODE=2, ENABLED=4, CHANNEL=8, DATA=16, AUTO=32, MANUAL=64, ID=128, VOLUME=256, DB=512,
+        LOW_CUT=1024, COMPRESSOR=2048, THRESHOLD=4096, RATIO=8192, ISOLATION=16384 };
     unsigned seen=0;
     char name[16] = {0};
     skip_space(&p);
     if (*p++ != '{') return false;
-    for (unsigned int fields = 0; fields < 4; ++fields) {
-        char key[12];
+    for (unsigned int fields = 0; fields < 7; ++fields) {
+        char key[16];
         if (!string_value(&p, key, sizeof(key))) return false;
         skip_space(&p);
         if (*p++ != ':') return false;
@@ -73,6 +86,11 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
         else if (strcmp(key,"id")==0) bit=ID;
         else if (strcmp(key,"volume")==0) bit=VOLUME;
         else if (strcmp(key,"db")==0) bit=DB;
+        else if (strcmp(key,"low_cut_hz")==0) bit=LOW_CUT;
+        else if (strcmp(key,"compressor")==0) bit=COMPRESSOR;
+        else if (strcmp(key,"threshold_db")==0) bit=THRESHOLD;
+        else if (strcmp(key,"ratio")==0) bit=RATIO;
+        else if (strcmp(key,"isolation")==0) bit=ISOLATION;
         if (!bit || (seen&bit)) return false;
         seen|=bit;
         if (bit==CMD) {
@@ -84,6 +102,14 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
         } else if (bit==ENABLED) { if (!bool_value(&p,&command->enabled)) return false; }
         else if (bit==AUTO) { if (!bool_value(&p,&command->automatic)) return false; }
         else if (bit==MANUAL) { if (!bool_value(&p,&command->manual)) return false; }
+        else if (bit==COMPRESSOR) { if (!bool_value(&p,&command->mic_effects.compressor)) return false; }
+        else if (bit==ISOLATION) { if (!bool_value(&p,&command->mic_effects.isolation)) return false; }
+        else if (bit==LOW_CUT || bit==THRESHOLD || bit==RATIO) {
+            int value; if (!signed_setting_value(&p, &value)) return false;
+            if (bit==LOW_CUT) { if (value<0 || value>300) return false; command->mic_effects.low_cut_hz=(unsigned)value; }
+            else if (bit==THRESHOLD) { if (value < -40 || value > 0) return false; command->mic_effects.threshold_db=value; }
+            else { if (value<1 || value>10) return false; command->mic_effects.ratio=(unsigned)value; }
+        }
         else if (bit==DATA) { if (!hex_value(&p,command)) return false; }
         else if (bit==CHANNEL) {
             char channel[8]; if (!string_value(&p,channel,sizeof(channel))) return false;
@@ -100,7 +126,7 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
         }
         skip_space(&p);
         if (*p == '}') { ++p; break; }
-        if (*p++ != ',' || fields == 3) return false;
+        if (*p++ != ',' || fields == 6) return false;
     }
     skip_space(&p);
     if (*p || !(seen&CMD)) return false;
@@ -126,6 +152,10 @@ bool ntpods_parse_command(const char *line, ntpods_command *command) {
     } else if (!strcmp(name,"mic_gain")) {
         if (seen!=(CMD|DB)) return false;
         command->kind=NTPODS_MIC_GAIN;
+    } else if (!strcmp(name,"mic_effects")) {
+        if (seen!=(CMD|LOW_CUT|COMPRESSOR|THRESHOLD|RATIO|ISOLATION) ||
+            !microphone_effects_valid(&command->mic_effects)) return false;
+        command->kind=NTPODS_MIC_EFFECTS;
     } else {
         if (seen!=CMD) return false;
         if (strcmp(name, "status") == 0) command->kind = NTPODS_STATUS;

@@ -68,6 +68,7 @@ $required = @(
     'tools\devcon.exe', 'ntpodsd.exe', 'NTPods-IF820.exe', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll',
     'licenses\NTPods-GPL-3.0.txt', 'licenses\IF820-THIRD-PARTY-NOTICES.md',
     'licenses\BTstack-LICENSE.txt', 'licenses\FDK-AAC-NOTICE.txt',
+    'licenses\RNNoise-NOTICES.txt',
     'licenses\LDAC-wrapper-LICENSE.txt', 'licenses\LDAC-LICENSE.txt',
     'winui\ntpods-winui.exe', 'fix-driver.ps1', 'rename-mic.ps1'
 ) | ForEach-Object { Join-Path $here $_ }

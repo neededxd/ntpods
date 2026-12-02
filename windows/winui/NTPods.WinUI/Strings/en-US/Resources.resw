@@ -305,4 +305,25 @@
   <data name="Firmware_RetryHint" xml:space="preserve"><value>Review the message, reconnect the dongle if needed, then Refresh before trying again.</value></data>
   <data name="Firmware_Recovery" xml:space="preserve"><value>Verified dongle in recovery mode — bridge recovery</value></data>
   <data name="Firmware_ConfirmSku" xml:space="preserve"><value>This is an Ezurio 450-00185 IF820 USB-A dongle, not a development board or another probe.</value></data>
+  <data name="MicEffects_LowCut" xml:space="preserve"><value>Low cut</value></data>
+  <data name="MicEffects_LowCutHint" xml:space="preserve"><value>Removes low rumble. Set to 0 Hz to turn off.</value></data>
+  <data name="MicEffects_Off" xml:space="preserve"><value>Off</value></data>
+  <data name="MicEffects_Compressor" xml:space="preserve"><value>Compressor</value></data>
+  <data name="MicEffects_CompressorHint" xml:space="preserve"><value>Softens louder speech to keep microphone volume more even.</value></data>
+  <data name="MicEffects_Threshold" xml:space="preserve"><value>Threshold</value></data>
+  <data name="MicEffects_Ratio" xml:space="preserve"><value>Ratio</value></data>
+  <data name="MicEffects_NoiseSuppression" xml:space="preserve"><value>Noise suppression</value></data>
+  <data name="MicEffects_NoiseSuppressionHint" xml:space="preserve"><value>Reduces background noise while you speak.</value></data>
+  <data name="MicEffects_Monitor" xml:space="preserve"><value>Listen to microphone</value></data>
+  <data name="MicEffects_MonitorHint" xml:space="preserve"><value>Hear the processed microphone in your AirPods. Bluetooth adds a short delay. Monitoring stops when you leave this page.</value></data>
+  <data name="MicEffects_Meter" xml:space="preserve"><value>Microphone input level</value></data>
+  <data name="MicEffects_Applying" xml:space="preserve"><value>Applying microphone settings…</value></data>
+  <data name="MicEffects_Unconfirmed" xml:space="preserve"><value>The host did not confirm these settings. The last reported values are shown.</value></data>
+  <data name="MicEffects_MonitorStarting" xml:space="preserve"><value>Starting microphone monitor…</value></data>
+  <data name="MicEffects_MonitorStopping" xml:space="preserve"><value>Stopping microphone monitor…</value></data>
+  <data name="MicEffects_MonitorLive" xml:space="preserve"><value>Listening to the processed microphone</value></data>
+  <data name="MicEffects_MonitorOff" xml:space="preserve"><value>Monitoring is off.</value></data>
+  <data name="MicEffects_MonitorUnavailable" xml:space="preserve"><value>Connect your AirPods through IF820 to listen.</value></data>
+  <data name="MicEffects_MonitorFailed" xml:space="preserve"><value>Monitoring stopped: {0}</value></data>
+  <data name="MicEffects_MonitorEnableMic" xml:space="preserve"><value>Enable automatic microphone use or start the microphone to listen.</value></data>
 </root>

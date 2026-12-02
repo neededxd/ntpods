@@ -66,6 +66,7 @@ $hostLicenses = @{
     'IF820-THIRD-PARTY-NOTICES.md' = Join-Path $win 'if820\THIRD-PARTY-NOTICES.md'
     'BTstack-LICENSE.txt' = Join-Path $win 'if820\deps\btstack\LICENSE'
     'FDK-AAC-NOTICE.txt' = Join-Path $win 'third-party\fdk-aac\NOTICE'
+    'RNNoise-NOTICES.txt' = Join-Path $win 'if820\licenses\RNNoise-NOTICES.txt'
     'LDAC-wrapper-LICENSE.txt' = Join-Path $win 'third-party\ldacBT\LICENSE'
     'LDAC-LICENSE.txt' = Join-Path $win 'third-party\ldacBT\libldac\LICENSE'
 }

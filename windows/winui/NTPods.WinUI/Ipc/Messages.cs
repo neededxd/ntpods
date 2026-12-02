@@ -52,6 +52,7 @@ public sealed class Snapshot
     [JsonPropertyName("hardware_volume_sync")] public string HardwareVolumeSync { get; set; } = "";
     // Absent for older daemons and transports without microphone gain support.
     [JsonPropertyName("mic_gain_db")] public int? MicGainDb { get; set; }
+    [JsonPropertyName("mic_effects")] public MicrophoneEffectsSettings? MicEffects { get; set; }
     [JsonPropertyName("muted")] public bool Muted { get; set; }
     [JsonPropertyName("heart_rate")] public ushort? HeartRate { get; set; }
     // Nullable keeps an older Windows daemon compatible: it did not report intent.
@@ -178,6 +179,12 @@ public sealed class SetMicGainCmd
 {
     [JsonPropertyName("cmd")] public string Cmd => "set_mic_gain";
     [JsonPropertyName("db")] public int Db { get; init; }
+}
+
+public sealed class SetMicEffectsCmd
+{
+    [JsonPropertyName("cmd")] public string Cmd => "set_mic_effects";
+    [JsonPropertyName("mic_effects")] public MicrophoneEffectsSettings MicEffects { get; init; } = new();
 }
 
 public sealed class ToggleMuteCmd

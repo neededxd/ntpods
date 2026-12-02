@@ -23,6 +23,7 @@ if (-not (Test-Path (Join-Path $Dist 'msi-setup.ps1'))) { throw "$Dist has no ms
 $required = @(
     'NTPods-IF820.exe', 'licenses\NTPods-GPL-3.0.txt',
     'licenses\IF820-THIRD-PARTY-NOTICES.md', 'licenses\BTstack-LICENSE.txt',
+    'licenses\RNNoise-NOTICES.txt',
     'licenses\FDK-AAC-NOTICE.txt', 'licenses\LDAC-wrapper-LICENSE.txt', 'licenses\LDAC-LICENSE.txt'
 )
 foreach ($relative in $required) {

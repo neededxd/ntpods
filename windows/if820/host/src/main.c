@@ -77,13 +77,15 @@ static bool valid_port(const char *port){if(!port||strlen(port)<4||strlen(port)>
 static void status(void){
  ntpods_telemetry s;aacp_get_telemetry(&s);
  heart_rate_status hr=heart_rate_get_status(btstack_run_loop_get_time_ms());
+ microphone_effects_settings effects=aacp_mic_effects();
  bd_addr_t local;gap_local_bd_addr(local);char local_text[18];snprintf(local_text,sizeof(local_text),"%s",bd_addr_to_str(local));
- external_control_printf("@NTPODS {\"event\":\"status\",\"protocol\":1,\"firmware\":\"ntpods-if820-0.1.0\",\"connected\":%s,\"aacp\":%s,\"mic\":%s,\"anc\":%d,\"left\":%d,\"right\":%d,\"case\":%d,\"hci_ready\":%s,\"playback\":%s,\"bt_streaming\":%s,\"bt_volume\":%d,\"volume_sync\":\"%s\",\"volume_epoch\":%u,\"volume_seq\":%u,\"audio_bridge\":%s,\"heart_rate_enabled\":%s,\"heart_rate\":%d,\"heart_rate_confidence\":%d,\"heart_rate_age_ms\":%d,\"heart_rate_state\":\"%s\",\"external_controls\":%s,\"mic_auto\":%s,\"mic_manual\":%s,\"peer_address\":\"%s\",\"local_address\":\"%s\",\"device_name\":\"AirPods\",\"att_ready\":%s,\"att_registered\":%s,\"att_incoming\":%u,\"att_error\":%u,\"control_drops\":%u,\"auth_error\":%u,\"retry_blocked\":%s,\"pairing\":%s,\"pairing_timed_out\":%s,\"diagnostic_drops\":%u,\"mic_gain_db\":%u}\n",
+ external_control_printf("@NTPODS {\"event\":\"status\",\"protocol\":1,\"firmware\":\"ntpods-if820-0.1.0\",\"connected\":%s,\"aacp\":%s,\"mic\":%s,\"anc\":%d,\"left\":%d,\"right\":%d,\"case\":%d,\"hci_ready\":%s,\"playback\":%s,\"bt_streaming\":%s,\"bt_volume\":%d,\"volume_sync\":\"%s\",\"volume_epoch\":%u,\"volume_seq\":%u,\"audio_bridge\":%s,\"heart_rate_enabled\":%s,\"heart_rate\":%d,\"heart_rate_confidence\":%d,\"heart_rate_age_ms\":%d,\"heart_rate_state\":\"%s\",\"external_controls\":%s,\"mic_auto\":%s,\"mic_manual\":%s,\"peer_address\":\"%s\",\"local_address\":\"%s\",\"device_name\":\"AirPods\",\"att_ready\":%s,\"att_registered\":%s,\"att_incoming\":%u,\"att_error\":%u,\"control_drops\":%u,\"auth_error\":%u,\"retry_blocked\":%s,\"pairing\":%s,\"pairing_timed_out\":%s,\"diagnostic_drops\":%u,\"mic_gain_db\":%u,\"mic_effects\":{\"low_cut_hz\":%u,\"compressor\":%s,\"threshold_db\":%d,\"ratio\":%u,\"isolation\":%s}}\n",
  get_a2dp_connected_flag()?"true":"false",aacp_session_ready()?"true":"false",aacp_mic_active()?"true":"false",s.anc,s.left,s.right,s.case_level,hci_ready?"true":"false",playback_active?"true":"false",check_is_streaming()?"true":"false",get_bt_confirmed_volume(),volume_sync_phase(),volume_sync_epoch(),volume_sync_sequence(),audio_bridge_alive()&&bridge_seen?"true":"false",
  hr.enabled?"true":"false",hr.bpm,hr.confidence,hr.age_ms,hr.state,
  external_control_enabled()?"true":"false",mic_automatic?"true":"false",mic_manual?"true":"false",bd_addr_to_str(*get_device_addr()),local_text,
  att_bridge_ready()?"true":"false",att_bridge_registered()?"true":"false",att_bridge_incoming(),att_bridge_error(),external_control_drops(),
- host_peer_auth_error(),host_peer_retry_blocked()?"true":"false",host_peer_pairing()?"true":"false",host_peer_pairing_timed_out()?"true":"false",external_control_diagnostic_drops(),aacp_mic_gain_db());
+ host_peer_auth_error(),host_peer_retry_blocked()?"true":"false",host_peer_pairing()?"true":"false",host_peer_pairing_timed_out()?"true":"false",external_control_diagnostic_drops(),aacp_mic_gain_db(),
+ effects.low_cut_hz,effects.compressor?"true":"false",effects.threshold_db,effects.ratio,effects.isolation?"true":"false");
 }
 static bool set_volume_profile(uint8_t mode,uint32_t nonce){
  if(shutdown_requested)return false;
@@ -110,6 +112,7 @@ static void handle_command(const char *line){
  case NTPODS_RAW_SEND:{ack_channel=command.att?"att":"aacp";bool ok=external_control_enabled()&&(command.att?att_bridge_send(command.data,command.size):aacp_send_control(command.data,command.size));ack("raw_send",ok,ok?"":"Control channel unavailable, packet exceeds MTU, or queue full");break;}
  case NTPODS_MIC_MODE:mic_automatic=command.automatic;mic_manual=command.manual;update_microphone();ack("mic_mode",true,"");status();break;
  case NTPODS_MIC_GAIN:{bool ok=aacp_mic_set_gain_db(command.mic_gain_db);ack("mic_gain",ok,ok?"":"Microphone gain must be between 0 and 24 dB");status();break;}
+ case NTPODS_MIC_EFFECTS:{bool ok=aacp_mic_set_effects(&command.mic_effects);ack("mic_effects",ok,ok?"":"Microphone processing is unavailable or settings are invalid");status();break;}
  case NTPODS_DISCONNECT:if(hci_ready){a2dp_source_disconnect_peer();external_control_diagnostic("Connection stopped by user");ack("disconnect",true,"");status();}else ack("disconnect",false,"Bluetooth controller not ready");break;
  case NTPODS_PAIR:if(hci_ready){avdtp_disconnect_and_scan();ack("pair",true,"");status();}else ack("pair",false,"Bluetooth controller not ready");break;
  case NTPODS_REPAIR_PAIRING:if(hci_ready){a2dp_source_repair_pairing();ack("repair_pairing",true,"");status();}else ack("repair_pairing",false,"Bluetooth controller not ready");break;
@@ -208,6 +211,7 @@ int main(int argc,char **argv){
   if(!result)result=audio_slot_buffer_self_test();
   if(!result)result=codec_self_test();
   if(!result)result=microphone_gain_self_test();
+  if(!result)result=microphone_effects_self_test();
   if(!result)result=aaceld_packetizer_self_test();
   if(!result)result=audio_media_send_wait_self_test();
   if(!result)result=audio_auto_recovery_self_test();

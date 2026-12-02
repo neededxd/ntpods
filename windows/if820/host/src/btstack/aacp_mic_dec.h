@@ -13,6 +13,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "../microphone_effects.h"
 
 // Open + configure the decoder. MUST be called from plain thread context at
 // boot (main()) — never from a BTstack/async callback; the bulk mallocs hang
@@ -27,6 +28,8 @@ bool aacp_mic_dec_ready(void);
 // Called on the BTstack thread, including before connecting to the AirPods.
 bool aacp_mic_set_gain_db(unsigned db);
 unsigned aacp_mic_gain_db(void);
+bool aacp_mic_set_effects(const microphone_effects_settings *settings);
+microphone_effects_settings aacp_mic_effects(void);
 
 // Decode one AAC-ELD access unit. Updates internal statistics.
 // Returns true on a successfully decoded frame.

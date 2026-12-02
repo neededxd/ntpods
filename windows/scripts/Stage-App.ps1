@@ -90,6 +90,7 @@ Copy-ChangedFile $hostNotices (Join-Path $licenses 'IF820-THIRD-PARTY-NOTICES.md
 $componentLicenses = @{
     'BTstack-LICENSE.txt' = 'if820\deps\btstack\LICENSE'
     'FDK-AAC-NOTICE.txt' = 'third-party\fdk-aac\NOTICE'
+    'RNNoise-NOTICES.txt' = 'if820\licenses\RNNoise-NOTICES.txt'
     'LDAC-wrapper-LICENSE.txt' = 'third-party\ldacBT\LICENSE'
     'LDAC-LICENSE.txt' = 'third-party\ldacBT\libldac\LICENSE'
 }

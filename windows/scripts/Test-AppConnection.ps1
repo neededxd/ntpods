@@ -35,6 +35,7 @@ try {
                 dongle_flash_active=$message.dongle_flash_active;dongle_flash_ready=$message.dongle_flash_ready
                 left=$message.battery.left;right=$message.battery.right;case=$message.battery.case
                 anc=$message.anc;mic_available=$message.mic_available;mic_recording=$message.mic_recording
+                mic_gain_db=$message.mic_gain_db;mic_effects=$message.mic_effects
                 model=$message.model;firmware=$message.firmware
                 conversational_awareness=$message.conversational_awareness;adaptive_volume=$message.adaptive_volume
                 allow_off=$message.allow_off;volume=$message.volume;muted=$message.muted

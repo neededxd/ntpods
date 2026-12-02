@@ -52,6 +52,7 @@ public sealed partial class MainWindow : Window
         // absurdly narrow (no app is usable at ~100px). Clamp on resize.
         AppWindow.Changed += (sender, e) =>
         {
+            UpdateMicrophoneMonitorVisibility();
             if (!e.DidSizeChange) return;
             const int minW = 420, minH = 540;
             var sz = sender.Size;
@@ -76,6 +77,7 @@ public sealed partial class MainWindow : Window
 
         // Close hides to tray (the app keeps running as an IPC client).
         AppWindow.Closing += OnClosing;
+        Activated += (_, _) => UpdateMicrophoneMonitorVisibility();
 
         // Daemon → UI. These fire on a background thread; marshal to the UI queue.
         _client.SnapshotReceived += OnSnapshot;
@@ -85,6 +87,7 @@ public sealed partial class MainWindow : Window
         _client.DongleFlashChanged += () => DispatcherQueue.TryEnqueue(() =>
         {
             DevicePageView.IsEnabled = !_client.DongleFlashInProgress;
+            if (_client.DongleFlashInProgress) DevicePageView.SuspendMicrophoneControls();
             SettingsPageView.SetFirmwareBusy(_client.DongleFlashInProgress);
         });
     }
@@ -105,13 +108,21 @@ public sealed partial class MainWindow : Window
         AppWindow.Show();
         if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Restore();
         Activate();
+        UpdateMicrophoneMonitorVisibility();
     }
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         args.Cancel = true;   // don't destroy the window…
+        DevicePageView.SetPageActive(false);
         AppWindow.Hide();     // …just hide it back to the tray.
     }
+
+    public Task StopMicrophoneMonitorAsync() => DevicePageView.StopMicrophoneMonitorAsync();
+
+    private void UpdateMicrophoneMonitorVisibility() => DevicePageView.SetPageActive(
+        AppWindow.IsVisible && DevicePageView.Visibility == Visibility.Visible &&
+        !(AppWindow.Presenter is OverlappedPresenter presenter && presenter.State == OverlappedPresenterState.Minimized));
 
     // ---- Navigation --------------------------------------------------------
 
@@ -120,6 +131,7 @@ public sealed partial class MainWindow : Window
         var settings = args.IsSettingsSelected;
         DevicePageView.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
         SettingsPageView.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
+        UpdateMicrophoneMonitorVisibility();
     }
 
     /// Re-label the built-in NavigationView Settings item from the Loc service.

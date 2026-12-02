@@ -157,9 +157,13 @@ public partial class App : Application
     /// runs at a time, and this app spawned the daemon, so quitting it should not
     /// leave a headless ntpodsd lingering. (Closing the *window* only hides to
     /// the tray — the daemon stays; Quit is the full teardown.)
-    public void ExitApp()
+    private bool _exiting;
+    public async void ExitApp()
     {
         if (Daemon.DongleFlashInProgress) { FirmwareWindow.ShowCurrent(Daemon); return; }
+        if (_exiting) return;
+        _exiting = true;
+        if (_window is not null) await _window.StopMicrophoneMonitorAsync();
         try
         {
             Daemon.Shutdown();                       // tell ntpodsd to exit

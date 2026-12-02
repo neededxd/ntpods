@@ -112,7 +112,15 @@ public sealed partial class DevicePage : UserControl
     public void DismissConnectPrompt() => ConnectPromptBar.IsOpen = false;
 
     /// The events pipe dropped — surface it in the header.
-    public void ShowWaitingForDaemon() => Header.ShowWaitingForDaemon();
+    public void ShowWaitingForDaemon()
+    {
+        Header.ShowWaitingForDaemon();
+        VolumeCard.DaemonDisconnected();
+    }
+
+    public void SetPageActive(bool active) => VolumeCard.SetPageActive(active);
+    public Task StopMicrophoneMonitorAsync() => VolumeCard.StopMonitoringAsync();
+    public void SuspendMicrophoneControls() => VolumeCard.DaemonDisconnected();
 
     /// Responsive layout: two side-by-side columns only when the page is wide
     /// enough (measured on the page's own content width, since the nav pane is

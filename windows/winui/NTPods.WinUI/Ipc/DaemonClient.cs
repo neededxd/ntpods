@@ -113,6 +113,11 @@ public sealed class DaemonClient : IDisposable
         if (db is >= MicrophoneGain.MinimumDb and <= MicrophoneGain.MaximumDb)
             Send(new SetMicGainCmd { Db = db });
     }
+    public void SetMicEffects(MicrophoneEffectsSettings settings)
+    {
+        if (MicrophoneEffects.IsValid(settings))
+            Send(new SetMicEffectsCmd { MicEffects = settings });
+    }
     public void ToggleMute() => Send(new ToggleMuteCmd());
     public void SetHeartRate(bool on) => Send(new SetHeartRateCmd { On = on });
     public void SetHeartRateOsc(bool on) => Send(new SetHeartRateOscCmd { On = on });

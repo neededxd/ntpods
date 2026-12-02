@@ -41,25 +41,30 @@ static inline void microphone_gain_reset_statistics(microphone_gain_t *gain) {
     gain->clipped_samples = 0;
 }
 
+static inline float microphone_gain_next(microphone_gain_t *gain) {
+    if (gain->ramp_remaining) {
+        gain->current += gain->step;
+        if (!--gain->ramp_remaining) gain->current = gain->target;
+    }
+    return gain->current;
+}
+
+static inline int16_t microphone_gain_store(microphone_gain_t *gain, float scaled) {
+    int32_t output;
+    if (scaled > 32767.0f) { output = 32767; gain->clipped_samples++; }
+    else if (scaled < -32768.0f) { output = -32768; gain->clipped_samples++; }
+    else output = (int32_t)(scaled + (scaled >= 0 ? 0.5f : -0.5f));
+    uint32_t magnitude = output < 0 ? (uint32_t)-output : (uint32_t)output;
+    if (magnitude > gain->peak_output) gain->peak_output = magnitude;
+    return (int16_t)output;
+}
+
 static inline void microphone_gain_apply(microphone_gain_t *gain, int16_t *pcm, unsigned count) {
     for (unsigned i = 0; i < count; ++i) {
         int32_t input = pcm[i];
         uint32_t input_magnitude = input < 0 ? (uint32_t)-input : (uint32_t)input;
         if (input_magnitude > gain->peak_input) gain->peak_input = input_magnitude;
-        if (gain->ramp_remaining) {
-            gain->current += gain->step;
-            if (!--gain->ramp_remaining) gain->current = gain->target;
-        }
-        float scaled = input * gain->current;
-        int32_t output;
-        // Saturation is essential: a boosted int16 conversion must never wrap
-        // polarity. No AGC, gate, compressor or additional buffering is used.
-        if (scaled > 32767.0f) { output = 32767; gain->clipped_samples++; }
-        else if (scaled < -32768.0f) { output = -32768; gain->clipped_samples++; }
-        else output = (int32_t)(scaled + (scaled >= 0 ? 0.5f : -0.5f));
-        pcm[i] = (int16_t)output;
-        uint32_t output_magnitude = output < 0 ? (uint32_t)-output : (uint32_t)output;
-        if (output_magnitude > gain->peak_output) gain->peak_output = output_magnitude;
+        pcm[i] = microphone_gain_store(gain, input * microphone_gain_next(gain));
     }
 }
 

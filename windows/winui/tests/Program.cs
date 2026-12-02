@@ -137,6 +137,54 @@ micGain.DongleFlashActive = false;
 micGain.ConnectionTransport = "windows";
 Require(!MicrophoneGain.Visible(micGain) && MicrophoneGain.Value(micGain) is null,
     "IF820 microphone gain remained available after changing transport.");
+Require(legacy.MicEffects is null && !MicrophoneEffects.Visible(legacy) && !MicrophoneEffects.Editable(legacy),
+    "Older snapshots fabricated microphone effects.");
+var effectDefaults = new MicrophoneEffectsSettings();
+Require(effectDefaults == new MicrophoneEffectsSettings { LowCutHz = 0, Compressor = false,
+    ThresholdDb = -18, Ratio = 4, Isolation = false }, "Default microphone effects are not bypassed.");
+var effects = ((DaemonEvent.State)Wire.ParseEvent("""{"event":"state","connection_transport":"if820","connected":true,"volume":50,"mic_gain_db":6,"mic_effects":{"low_cut_hz":90,"compressor":true,"threshold_db":-24,"ratio":3,"isolation":true}}""")!).Snapshot;
+var activeEffects = new MicrophoneEffectsSettings { LowCutHz = 90, Compressor = true, ThresholdDb = -24, Ratio = 3, Isolation = true };
+Require(MicrophoneEffects.Value(effects) == activeEffects && MicrophoneEffects.Editable(effects)
+    && effects.Volume == 50 && effects.MicGainDb == 6, "Microphone effects changed unrelated volume/gain state.");
+Require(Wire.ToLine(new SetMicEffectsCmd { MicEffects = activeEffects }) ==
+    "{\"cmd\":\"set_mic_effects\",\"mic_effects\":{\"low_cut_hz\":90,\"compressor\":true,\"threshold_db\":-24,\"ratio\":3,\"isolation\":true}}\n",
+    "Atomic microphone effects command wire contract changed.");
+var editedEffects = activeEffects with { LowCutHz = 150 };
+Require(activeEffects.LowCutHz == 90 && editedEffects.LowCutHz == 150 && editedEffects.Compressor
+    && editedEffects.ThresholdDb == -24 && editedEffects.Ratio == 3 && editedEffects.Isolation,
+    "Editing one effect mutated confirmed settings or reset another effect.");
+effects.Connected = false;
+Require(MicrophoneEffects.Editable(effects), "Disconnected AirPods prevented editing a compatible live host.");
+foreach (var validEffects in new[] { effectDefaults, activeEffects,
+    effectDefaults with { LowCutHz = 300, ThresholdDb = -40, Ratio = 10 },
+    effectDefaults with { ThresholdDb = 0, Ratio = 1 } })
+{
+    effects.MicEffects = validEffects;
+    Require(MicrophoneEffects.Value(effects) == validEffects && MicrophoneEffects.Editable(effects),
+        "Valid microphone effect limits were rejected.");
+}
+foreach (var invalidEffects in new MicrophoneEffectsSettings?[] { null,
+    activeEffects with { LowCutHz = -1 }, activeEffects with { LowCutHz = 301 },
+    activeEffects with { ThresholdDb = -41 }, activeEffects with { ThresholdDb = 1 },
+    activeEffects with { Ratio = 0 }, activeEffects with { Ratio = 11 } })
+{
+    effects.MicEffects = invalidEffects;
+    Require(MicrophoneEffects.Value(effects) is null && !MicrophoneEffects.Editable(effects),
+        "Invalid microphone effects became editable.");
+}
+foreach (var malformed in new[] {
+    """{"event":"state","mic_effects":{}}""",
+    """{"event":"state","mic_effects":{"low_cut_hz":90,"compressor":true,"threshold_db":-24,"ratio":3}}""",
+    """{"event":"state","mic_effects":{"low_cut_hz":90.5,"compressor":true,"threshold_db":-24,"ratio":3,"isolation":true}}""",
+    """{"event":"state","mic_effects":{"low_cut_hz":90,"compressor":1,"threshold_db":-24,"ratio":3,"isolation":true}}""" })
+    Require(Wire.ParseEvent(malformed) is null, "Incomplete or mistyped effect settings were silently accepted.");
+effects.MicEffects = activeEffects;
+effects.DongleFlashActive = true;
+Require(!MicrophoneEffects.Editable(effects), "Microphone effects remained actionable during firmware flashing.");
+effects.DongleFlashActive = false;
+effects.ConnectionTransport = "windows";
+Require(!MicrophoneEffects.Visible(effects) && MicrophoneEffects.Value(effects) is null,
+    "IF820 effects remained available after changing transport.");
 Require(HeartRateReading.MonitoringEnabled(legacy, true), "Legacy connected switch state was lost.");
 Require(HeartRateReading.FreshBpm(legacy, 4999) == 82 && HeartRateReading.FreshBpm(legacy, 5001) is null,
     "Legacy compatibility lost bounded freshness.");
@@ -221,7 +269,7 @@ Require(!legacy.DongleFlashReady, "An older daemon falsely reported flash readin
 await FirmwareTests.RunAsync();
 if (args is ["--verify-firmware-bundle", var archivePath, var manifestPath])
     FirmwareTests.VerifyBundle(archivePath, manifestPath);
-Console.WriteLine("WinUI IPC, firmware bundle/protocol, connection management, bounded log tails, hardware volume, microphone gain, heart rate, VRChat sharing and instance IPC: PASS");
+Console.WriteLine("WinUI IPC, firmware bundle/protocol, connection management, bounded log tails, hardware volume, microphone gain/effects, heart rate, VRChat sharing and instance IPC: PASS");
 }
 catch (Exception ex)
 {

@@ -12,6 +12,7 @@
     <Compile Include="../NTPods.WinUI/Ipc/HeartRateOscSharing.cs" Link="HeartRateOscSharing.cs" />
     <Compile Include="../NTPods.WinUI/Ipc/HardwareVolumeReading.cs" Link="HardwareVolumeReading.cs" />
     <Compile Include="../NTPods.WinUI/Ipc/MicrophoneGain.cs" Link="MicrophoneGain.cs" />
+    <Compile Include="../NTPods.WinUI/Ipc/MicrophoneEffects.cs" Link="MicrophoneEffects.cs" />
     <Compile Include="../NTPods.WinUI/Services/AppInstanceGuard.cs" Link="AppInstanceGuard.cs" />
     <Compile Include="../NTPods.WinUI/Services/DiagnosticLogTail.cs" Link="DiagnosticLogTail.cs" />
     <Compile Include="../NTPods.WinUI/Services/FirmwareBundle.cs" Link="FirmwareBundle.cs" />

@@ -90,6 +90,22 @@ Awareness restoration passed with firmware 0.2.0 on 27 November 2026. See
 [VALIDATION.md](VALIDATION.md) for the tested cases and remaining limits, and
 [PROTOCOL.md](PROTOCOL.md#synchronized-volume) for negotiation and failure behavior.
 
+## Adjust your microphone by ear
+
+Select **Microphone (NTPods IF820 Audio)** in your call or recording app.
+In NTPods, go to **Volume** and turn on **Listen to microphone** below
+microphone gain. Speak normally while moving the controls. The level meter
+shows the processed mic, and the preview plays through the IF820 headphones
+with some Bluetooth delay. If listening is unavailable, enable automatic
+microphone use or start the mic in NTPods. Switch the preview off when you finish.
+
+For a boomy voice, start with **Low cut** at **100 Hz**. Raise it gradually
+until the bass sounds right, or lower it if your voice loses body. To even
+out loud words, turn on **Compressor** and try **−18 dB** and **3:1**.
+Use **Noise suppression** for steady background sounds such as a fan.
+Nearby speakers can still come through. NTPods saves these adjustments
+for future sessions. Listening is optional and starts off each session.
+
 ## Replace the installed app
 
 After building and staging the app, run this command from `windows` in PowerShell:

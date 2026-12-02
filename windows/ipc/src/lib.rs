@@ -39,6 +39,31 @@ pub struct Battery {
     pub headphone_charging: bool,
 }
 
+/// One atomic IF820 microphone processing configuration. Missing fields are
+/// rejected rather than silently resetting effects during a partial update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicEffectsSettings {
+    pub low_cut_hz: i32,
+    pub compressor: bool,
+    pub threshold_db: i32,
+    pub ratio: i32,
+    pub isolation: bool,
+}
+
+impl Default for MicEffectsSettings {
+    fn default() -> Self {
+        Self { low_cut_hz: 0, compressor: false, threshold_db: -18, ratio: 4, isolation: false }
+    }
+}
+
+impl MicEffectsSettings {
+    pub fn is_valid(&self) -> bool {
+        (0..=300).contains(&self.low_cut_hz)
+            && (-40..=0).contains(&self.threshold_db)
+            && (1..=10).contains(&self.ratio)
+    }
+}
+
 /// The daemon's authoritative state, pushed to clients on connect and on change.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -111,6 +136,9 @@ pub struct Snapshot {
     /// unavailable, stale or does not support microphone gain.
     #[serde(default)]
     pub mic_gain_db: Option<u8>,
+    /// Host-confirmed processing settings; absent for unsupported/stale hosts.
+    #[serde(default)]
+    pub mic_effects: Option<MicEffectsSettings>,
     /// The output is muted.
     pub muted: bool,
     /// Latest validated heart-rate BPM (AirPods Pro 3 RTBuddy). `None` when HR
@@ -181,6 +209,8 @@ pub enum Command {
     SetVolume { percent: u8 },
     /// Set IF820 microphone boost in integer dB, 0..=24; zero is unchanged PCM.
     SetMicGain { db: i32 },
+    /// Replace the complete IF820 microphone processing configuration.
+    SetMicEffects { mic_effects: MicEffectsSettings },
     /// Mute/unmute the output.
     ToggleMute,
     /// Enable/disable AirPods Pro 3 heart-rate monitoring (opt-in; off by
