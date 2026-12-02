@@ -469,7 +469,9 @@ static int test_queue_collapse_window_and_cancellation(void) {
         playback_recovery_t guard = {0};
         playback_recovery_reset_stream(&guard, 0, 0, 0);
         CHECK(playback_recovery_observe_output(&guard, 5000, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
-        CHECK(playback_recovery_observe_output(&guard, 7000 + expires, true, 0, 14400, 14400, 48000, 4, false, true) ==
+        // Loss qualifies in a 2 s window; the following empty queue can take
+        // up to another 3 s from the last contributing damage observation.
+        CHECK(playback_recovery_observe_output(&guard, 8000 + expires, true, 0, 14400, 14400, 48000, 4, false, true) ==
             (expires ? PLAYBACK_RECOVERY_NONE : PLAYBACK_RECOVERY_QUEUE_COLLAPSE));
     }
     for (unsigned disarm = 0; disarm < 2; disarm++) {
@@ -536,6 +538,95 @@ static int test_queue_collapse_rates_and_wrap(void) {
     return 0;
 }
 
+static int test_december2_delayed_underrun_bucket_timings(void) {
+    // At 11:59:17.884 the lifetime loss counters were unchanged. The next
+    // report contained +16224 dropped / +15427 clipped stereo frames, then
+    // the actual underrun was logged at 11:59:20.574. One-second reports do
+    // not locate that loss precisely: cover every ms in the full 1 s bucket.
+    // Test both a normal epoch and one where the episode crosses timer wrap.
+    for (unsigned wrap = 0; wrap < 2; wrap++) {
+        uint32_t epoch = wrap ? UINT32_MAX - 9000u : 0u;
+        for (uint32_t gap = 1690; gap <= 2690; gap++) {
+            playback_recovery_t guard = {0};
+            const uint64_t bridge_baseline = 185280;
+            uint32_t loss_at = epoch + 10000u - gap;
+            playback_recovery_reset_stream(&guard, epoch, bridge_baseline, 0);
+            CHECK(playback_recovery_observe_output(&guard, loss_at, true, 0,
+                bridge_baseline + 16224, 15427, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+            CHECK(guard.collapse_armed && guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+            // Normal ~4 ms polling and successful sends cannot erase the
+            // episode when its 2 s loss history expires during queue drain.
+            for (uint32_t elapsed = 4; elapsed < gap; elapsed += 4)
+                CHECK(playback_recovery_observe_output(&guard, loss_at + elapsed, true, 0,
+                    bridge_baseline + 16224, 15427, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+            CHECK(playback_recovery_observe_output(&guard, epoch + 10000u, true, 0,
+                bridge_baseline + 16224, 15427, 48000, 4, false, true) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+        }
+    }
+    return 0;
+}
+
+static int test_collapse_episode_qualification_and_refresh(void) {
+    playback_recovery_t guard = {0};
+    playback_recovery_reset_stream(&guard, 0, 0, 0);
+    // Two individually subthreshold bursts more than 2 s apart cannot be
+    // combined merely because the later drain grace period would cover them.
+    CHECK(playback_recovery_observe_output(&guard, 6000, true, 0, 9000, 9000, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 8001, true, 0, 18000, 18000, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(!guard.collapse_armed);
+    CHECK(playback_recovery_observe_output(&guard, 8002, true, 0, 18000, 18000, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+
+    playback_recovery_reset_stream(&guard, 10000, 0, 0);
+    CHECK(playback_recovery_observe_output(&guard, 16000, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    // Refresh only for new damage that contributes to an already qualifying
+    // current overlap. A changed dropped counter is sufficient; clipped may
+    // stay flat while its original evidence is still in the 2 s window.
+    CHECK(playback_recovery_observe_output(&guard, 17000, true, 0, 14401, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.collapse_loss_at == 17000);
+    CHECK(playback_recovery_observe_output(&guard, 20000, true, 0, 14401, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+
+    playback_recovery_reset_stream(&guard, 21000, 0, 0);
+    CHECK(playback_recovery_observe_output(&guard, 27000, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    for (uint32_t now = 27004; now <= 29000; now += 4) {
+        CHECK(playback_recovery_observe_output(&guard, now, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+        CHECK(guard.collapse_loss_at == 27000);
+    }
+    // A later tiny unrelated loss, after the qualifying overlap expired,
+    // must not renew the old severe episode either.
+    CHECK(playback_recovery_observe_output(&guard, 29001, true, 0, 14401, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.collapse_loss_at == 27000);
+    CHECK(playback_recovery_observe_output(&guard, 30001, true, 0, 14401, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(!guard.collapse_armed);
+    return 0;
+}
+
+static int test_collapse_episode_boundary_and_commit(void) {
+    for (unsigned boundary = 0; boundary < 3; boundary++) {
+        playback_recovery_t guard = {0};
+        playback_recovery_reset_stream(&guard, 0, 0, 0);
+        CHECK(playback_recovery_observe_output(&guard, 6000, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+        CHECK(guard.collapse_armed && guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+        if (boundary == 0)
+            playback_recovery_reset_stream(&guard, 6001, 14400, 14400);
+        else if (boundary == 1)
+            CHECK(playback_recovery_observe_output(&guard, 6001, false, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+        else
+            CHECK(playback_recovery_observe_output(&guard, 6001, true, 0, 0, 0, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+        CHECK(!guard.collapse_armed && guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+        uint64_t frames = boundary == 2 ? 0u : 14400u;
+        CHECK(playback_recovery_observe_output(&guard, 6002, true, 0, frames, frames, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    }
+    playback_recovery_t guard = {0};
+    playback_recovery_reset_stream(&guard, 0, 0, 0);
+    CHECK(playback_recovery_observe_output(&guard, 6000, true, 0, 14400, 14400, 48000, 4, false, false) == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 8690, true, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_QUEUE_COLLAPSE);
+    playback_recovery_commit(&guard, 8690);
+    CHECK(!guard.collapse_armed && guard.pending_reason == PLAYBACK_RECOVERY_NONE);
+    CHECK(playback_recovery_observe_output(&guard, 8691, true, 0, 14400, 14400, 48000, 4, false, true) == PLAYBACK_RECOVERY_NONE);
+    CHECK(guard.pending_reason == PLAYBACK_RECOVERY_NONE); // cooldown cannot relatch old damage
+    return 0;
+}
+
 int main(void) {
     if (test_recorded_reconnect_loss() || test_reconnect_warmup_exclusions() ||
         test_reconnect_warmup_cancellation() || test_reconnect_delayed_start_and_backoff() ||
@@ -546,7 +637,8 @@ int main(void) {
         test_host_window_warmup_and_reset() || test_host_rates_wrap_and_cooldown() ||
         test_recorded_queue_collapse() || test_queue_collapse_requires_fresh_underrun_and_both_losses() ||
         test_queue_collapse_window_and_cancellation() || test_queue_collapse_warmup_and_probation() ||
-        test_queue_collapse_rates_and_wrap()) return 1;
-    puts("Playback recovery: Bluetooth/host/collapse recordings, fresh underruns, reconnect probation exclusions, rolling evidence, bounded cooldown, stop/reset/rates and clock wrap: PASS");
+        test_queue_collapse_rates_and_wrap() || test_december2_delayed_underrun_bucket_timings() ||
+        test_collapse_episode_qualification_and_refresh() || test_collapse_episode_boundary_and_commit()) return 1;
+    puts("Playback recovery: Bluetooth/host/collapse recordings, delayed drain across Dec2 timing bucket, fresh underruns, episode expiry/cancellation, reconnect probation, bounded cooldown and clock wrap: PASS");
     return 0;
 }

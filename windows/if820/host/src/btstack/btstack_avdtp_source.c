@@ -1689,8 +1689,18 @@ static bool automatic_recovery_step(uint32_t now, bool armed, uint32_t wait_ms,
                                     uint64_t dropped, uint64_t clipped, uint32_t rate,
                                     uint32_t host_gap_ms, bool new_bridge_pcm_loss, bool new_underrun) {
     bool was_pending = automatic_recovery.pending_reason != PLAYBACK_RECOVERY_NONE;
+    bool was_collapse_armed = automatic_recovery.collapse_armed;
     playback_recovery_reason_t reason = playback_recovery_observe_output(&automatic_recovery,
         now, armed, wait_ms, dropped, clipped, rate, host_gap_ms, new_bridge_pcm_loss, new_underrun);
+    // Report the episode once when damage qualifies ahead of the underrun.
+    // A simultaneous underrun already has an action/pending diagnostic below.
+    if (!was_collapse_armed && automatic_recovery.collapse_armed &&
+        automatic_recovery.pending_reason == PLAYBACK_RECOVERY_NONE) {
+        external_control_diagnostic("Automatic playback recovery: severe queue damage observed; dropped_frames=%llu clipped_frames=%llu window_drop=%llu window_clip=%llu; awaiting fresh underrun",
+            (unsigned long long)dropped, (unsigned long long)clipped,
+            (unsigned long long)automatic_recovery.window_dropped,
+            (unsigned long long)automatic_recovery.window_clipped);
+    }
     if (!was_pending && automatic_recovery.pending_reason != PLAYBACK_RECOVERY_NONE &&
         automatic_recovery.cooldown_active) {
         external_control_diagnostic("Automatic playback recovery: retry pending (%s); stream_age=%ums retry_in=%ums window_drop=%llu window_clip=%llu",
@@ -1915,6 +1925,32 @@ int audio_auto_recovery_self_test(void) {
     RECOVERY_CHECK(!automatic_recovery_observe_bridge(68591, true, false, 0, 30576, 34996, 1440, 48000, 0, &bridge));
     RECOVERY_CHECK(automatic_test_disconnects == 1); // old underrun is consumed
 
+    // 2 Dec 11:59: all measured loss occurs between the 17.884 and 18.884
+    // reports, but the queue does not underrun until 20.574. Conservatively
+    // place that loss immediately after the earlier report: this is a replay
+    // bound, not a claim that the one-second logs identify the exact loss time.
+    // By the underrun the rolling history is empty; qualified episode evidence
+    // must survive for the bounded drain interval without any invented wait.
+    memset(&automatic_recovery, 0, sizeof(automatic_recovery));
+    memset(&automatic_input, 0, sizeof(automatic_input));
+    automatic_test_disconnects = 0;
+    bridge.playback_evicted_frames = 185280;
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(0, true, true, 0, 0, 0, 0, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(17884, true, false, 0, 0, 0, 0, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(17885, true, false, 0, 16224, 15427, 0, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_recovery.collapse_armed && automatic_test_disconnects == 0);
+    RECOVERY_CHECK(!automatic_recovery.recent_wait && !automatic_recovery.recent_host);
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(18884, true, false, 0, 16224, 15427, 0, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(19884, true, false, 0, 16224, 15427, 0, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(20573, true, false, 0, 16224, 15427, 0, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_recovery.collapse_armed && !automatic_recovery.window_dropped && !automatic_recovery.window_clipped);
+    RECOVERY_CHECK(automatic_recovery_observe_bridge(20574, true, false, 0, 16224, 15427, 480, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_test_disconnects == 1 && automatic_recovery.cooldown_ms == 15000);
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(20885, true, false, 0, 16224, 15427, 480, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(23000, true, true, 0, 16224, 15427, 480, 48000, 0, &bridge));
+    RECOVERY_CHECK(!automatic_recovery_observe_bridge(35574, true, false, 0, 16224, 15427, 480, 48000, 0, &bridge));
+    RECOVERY_CHECK(automatic_test_disconnects == 1 && !automatic_recovery.collapse_armed);
+
     // Boundaries, intentional disarm, stale input and counter resets suppress
     // the contemporaneous underrun and advance its baseline. None can replay
     // that event as new evidence after the stream becomes active again.
@@ -1939,7 +1975,7 @@ int audio_auto_recovery_self_test(void) {
         RECOVERY_CHECK(automatic_recovery_observe_bridge(12002, true, false, 0, 38400, clipped + 19200, underrun + 480, 48000, 0, &bridge));
         RECOVERY_CHECK(automatic_test_disconnects == 1);
     }
-    puts("Automatic playback recovery production dispatch: radio/host captures, damaged reconnect, queue collapse, fresh underrun, exact bridge loss, resets, cooldown, Stop: PASS");
+    puts("Automatic playback recovery production dispatch: radio/host captures, damaged reconnect, queue collapse, delayed underrun, exact bridge loss, resets, cooldown, Stop: PASS");
     result = 0;
 done:
     automatic_recovery = saved;

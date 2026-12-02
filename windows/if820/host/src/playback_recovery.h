@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define PLAYBACK_RECOVERY_WINDOW_MS 2000u
+#define PLAYBACK_RECOVERY_DRAIN_MS 3000u
 #define PLAYBACK_RECOVERY_WARMUP_MS 3000u
 #define PLAYBACK_RECOVERY_LONG_WAIT_MS 1000u
 #define PLAYBACK_RECOVERY_RECENT_WAIT_MS 100u
@@ -33,15 +34,17 @@ typedef struct {
     playback_recovery_damage_t damage[PLAYBACK_RECOVERY_HISTORY];
     uint64_t last_dropped, last_clipped, window_dropped, window_clipped;
     uint32_t stream_started_at, last_wait_at, last_host_at, healthy_since, sample_rate;
-    uint32_t cooldown_started_at, cooldown_ms;
+    uint32_t cooldown_started_at, cooldown_ms, collapse_loss_at;
     unsigned damage_head, damage_count, backoff_step;
     bool initialized, armed, recent_wait, recent_host, cooldown_active;
+    bool collapse_armed;
     playback_recovery_reason_t pending_reason;
 } playback_recovery_t;
 
 static inline void playback_recovery_clear_damage(playback_recovery_t *guard) {
     guard->damage_head = guard->damage_count = 0;
     guard->window_dropped = guard->window_clipped = 0;
+    guard->collapse_armed = false;
 }
 
 // A real START, gain boundary, peer SUSPEND or USB stop cancels stale evidence
@@ -142,6 +145,8 @@ static inline playback_recovery_reason_t playback_recovery_observe_output(
     guard->last_dropped = dropped;
     guard->last_clipped = clipped;
     playback_recovery_expire_damage(guard, now);
+    if (guard->collapse_armed && (uint32_t)(now - guard->collapse_loss_at) > PLAYBACK_RECOVERY_DRAIN_MS)
+        guard->collapse_armed = false;
     if (guard->recent_wait &&
         (uint32_t)(now - guard->last_wait_at) > PLAYBACK_RECOVERY_WINDOW_MS)
         guard->recent_wait = false;
@@ -193,9 +198,16 @@ static inline playback_recovery_reason_t playback_recovery_observe_output(
         // acting on the underrun, which is otherwise handled by refill.
         // Allow a full observation window after startup grace so that this
         // rule cannot inherit loss collected during a reconnect's warmup.
-        if (new_underrun && stream_age >= PLAYBACK_RECOVERY_WARMUP_MS + PLAYBACK_RECOVERY_WINDOW_MS &&
-            guard->pending_reason == PLAYBACK_RECOVERY_NONE &&
-            guard->window_dropped >= collapse_threshold && guard->window_clipped >= collapse_threshold)
+        if (stream_age >= PLAYBACK_RECOVERY_WARMUP_MS + PLAYBACK_RECOVERY_WINDOW_MS &&
+            guard->window_dropped >= collapse_threshold && guard->window_clipped >= collapse_threshold) {
+            // Severe loss and the subsequent empty queue can fall in different
+            // windows while buffered PCM drains. Date the episode from the
+            // last contributing sample so polling flat counters cannot renew it.
+            unsigned latest = (guard->damage_head + guard->damage_count - 1u) % PLAYBACK_RECOVERY_HISTORY;
+            guard->collapse_loss_at = guard->damage[latest].at;
+            guard->collapse_armed = true;
+        }
+        if (new_underrun && guard->collapse_armed && guard->pending_reason == PLAYBACK_RECOVERY_NONE)
             guard->pending_reason = PLAYBACK_RECOVERY_QUEUE_COLLAPSE;
     }
     return guard->cooldown_active ? PLAYBACK_RECOVERY_NONE : guard->pending_reason;
