@@ -92,6 +92,10 @@ impl SyncState {
     }
 }
 
+fn host_ready_for_volume(status: &crate::if820::HostStatus) -> bool {
+    status.received.elapsed() < Duration::from_secs(5) && status.value["hci_ready"] == true
+}
+
 pub fn run(ctx: Ctx) {
     volume::init();
     let mut owner: Option<Arc<Session>> = None;
@@ -109,6 +113,11 @@ pub fn run(ctx: Ctx) {
             owner = Some(session.clone()); state = None; requested = false;
             next_probe = Instant::now();
         }
+        // A spawned process is not yet a running controller. In particular,
+        // USB re-enumeration after wake must not send volume ownership requests
+        // into empty startup pipes or consume the first control transaction.
+        let status = session.snapshot();
+        if !host_ready_for_volume(&status) { continue; }
         if Instant::now() < next_probe { continue; }
         let events = session.take_volume_events();
         let mut duck = ctx.conv_duck.lock().unwrap();
@@ -131,7 +140,6 @@ pub fn run(ctx: Ctx) {
         }
         let s = state.get_or_insert_with(|| SyncState::new(endpoint, current));
         let local_changed = s.local(current);
-        let status = session.snapshot();
         let newest_epoch = events.iter().map(|e| e.epoch)
             .chain(status.value["volume_epoch"].as_u64()).max().unwrap_or(s.cursor.0);
         if newest_epoch > s.cursor.0 { requested = false; }
@@ -185,6 +193,16 @@ pub fn run(ctx: Ctx) {
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn fresh_child_requires_fresh_controller_ready_status_before_volume_negotiation() {
+        for value in [serde_json::json!({}),serde_json::json!({"hci_ready":false}),serde_json::json!({"hci_ready":"true"})] {
+            let status=crate::if820::HostStatus {value,received:Instant::now()};
+            assert!(!host_ready_for_volume(&status));
+        }
+        let mut status=crate::if820::HostStatus {value:serde_json::json!({"hci_ready":true,"connected":false}),received:Instant::now()};
+        assert!(host_ready_for_volume(&status)); // normal pre-connection negotiation is preserved
+        status.received-=Duration::from_secs(6);
+        assert!(!host_ready_for_volume(&status));
+    }
     fn event(epoch: u64, seq: u64, volume: u8, remote: bool) -> VolumeEvent {
         VolumeEvent { epoch, seq, volume, remote, active: true, muted: false, received: Instant::now() }
     }

@@ -31,6 +31,7 @@
 #include "btstack/btstack_aacp.h"
 #include "btstack/aacp_mic_dec.h"
 #include "microphone_gain.h"
+#include "serial_config.h"
 
 int aaceld_packetizer_self_test(void);
 
@@ -208,6 +209,7 @@ int main(int argc,char **argv){
  setvbuf(stdout,NULL,_IONBF,0);
  if(self_test){
   int result=audio_bridge_self_test();
+  if(!result)result=serial_config_self_test();
   if(!result)result=audio_slot_buffer_self_test();
   if(!result)result=codec_self_test();
   if(!result)result=microphone_gain_self_test();
@@ -238,10 +240,14 @@ int main(int argc,char **argv){
   char long_command[NTPODS_COMMAND_MAX];strcpy(long_command,"{\"cmd\":\"raw_send\",\"channel\":\"aacp\",\"data\":\"");size_t prefix=strlen(long_command);memset(long_command+prefix,'a',NTPODS_CONTROL_MAX*2);strcpy(long_command+prefix+NTPODS_CONTROL_MAX*2,"\"}");assert(ntpods_parse_command(long_command,&command)&&command.size==NTPODS_CONTROL_MAX);strcpy(long_command+prefix+NTPODS_CONTROL_MAX*2,"aa\"}");assert(!ntpods_parse_command(long_command,&command));
   printf("Host self-test: %s (%d)\n",result?"FAIL":"PASS",result);return result;
  }
- if(!valid_port(hci_port)||!valid_port(audio_port)||!_stricmp(hci_port,audio_port)){fprintf(stderr,"Select distinct valid HCI and audio COM ports.\n");return 2;}
- char appdata[MAX_PATH],directory[MAX_PATH];DWORD length=GetEnvironmentVariableA("LOCALAPPDATA",appdata,sizeof(appdata));if(!length||length>sizeof(appdata)-32){fprintf(stderr,"LOCALAPPDATA is unavailable.\n");return 2;}snprintf(directory,sizeof(directory),"%s\\NTPods-IF820",appdata);if(!CreateDirectoryA(directory,NULL)&&GetLastError()!=ERROR_ALREADY_EXISTS){fprintf(stderr,"Cannot create pairing directory.\n");return 2;}host_set_data_path(directory);snprintf(tlv_path,sizeof(tlv_path),"%s\\bonds.tlv",directory);
+ if(!valid_port(hci_port)||!valid_port(audio_port)||!_stricmp(hci_port,audio_port)){serial_startup_error("runtime","ValidatePorts",0);fprintf(stderr,"Select distinct valid HCI and audio COM ports.\n");return 2;}
+ char appdata[MAX_PATH],directory[MAX_PATH];DWORD length=GetEnvironmentVariableA("LOCALAPPDATA",appdata,sizeof(appdata));
+ if(!length||length>sizeof(appdata)-32){serial_startup_error("runtime","GetEnvironmentVariable",length?ERROR_INSUFFICIENT_BUFFER:GetLastError());fprintf(stderr,"LOCALAPPDATA is unavailable.\n");return 2;}
+ snprintf(directory,sizeof(directory),"%s\\NTPods-IF820",appdata);
+ if(!CreateDirectoryA(directory,NULL)){DWORD error=GetLastError();if(error!=ERROR_ALREADY_EXISTS){serial_startup_error("runtime","CreateDirectory",error);fprintf(stderr,"Cannot create pairing directory.\n");return 2;}}
+ host_set_data_path(directory);snprintf(tlv_path,sizeof(tlv_path),"%s\\bonds.tlv",directory);
  InitializeCriticalSection(&input_lock);timeBeginPeriod(1);SetConsoleCtrlHandler(control_handler,TRUE);
- if(!audio_bridge_open(audio_port)){timeEndPeriod(1);return 3;}if(!aacp_mic_dec_init()){fprintf(stderr,"Cannot initialize microphone decoder.\n");audio_bridge_close();timeEndPeriod(1);return 4;}
+ if(!audio_bridge_open(audio_port)){timeEndPeriod(1);return 3;}if(!aacp_mic_dec_init()){serial_startup_error("decoder","Initialize",0);fprintf(stderr,"Cannot initialize microphone decoder.\n");audio_bridge_close();timeEndPeriod(1);return 4;}
  btstack_memory_init();btstack_run_loop_init(btstack_run_loop_windows_get_instance());hci_dump_init(&diagnostic_dump);
  const btstack_tlv_t *tlv_impl=btstack_tlv_windows_init_instance(&tlv,tlv_path);btstack_tlv_set_instance(tlv_impl,&tlv);hci_transport_config_uart_t config={HCI_TRANSPORT_CONFIG_UART,3000000,0,0,hci_device};snprintf(hci_device,sizeof(hci_device),"\\\\.\\%s",hci_port);
  const hci_transport_t *transport=hci_transport_h4_instance(btstack_uart_block_windows_instance());hci_init(transport,&config);hci_set_link_key_db(btstack_link_key_db_tlv_get_instance(tlv_impl,&tlv));hci_events.callback=hci_handler;hci_add_event_handler(&hci_events);gap_set_local_name("NTPods IF820");gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);gap_discoverable_control(0);gap_connectable_control(1);
@@ -249,6 +255,6 @@ int main(int argc,char **argv){
  host_peer_set_startup_enabled(!idle);
  external_control_diagnostic("IF820 companion started (%s)",idle?"waiting for connection command":"automatic connection");
  const volume_sync_ops volume_ops={bt_volume_send_remote,set_volume_profile,NULL,volume_event,volume_boundary};volume_sync_init(&volume_ops);
- heart_rate_init(aacp_send_control);audio_slot_queue_init();input_thread=CreateThread(NULL,0,read_commands,NULL,0,NULL);if(!input_thread){external_control_stop();audio_bridge_close();return 5;}startup_time=GetTickCount();btstack_run_loop_set_timer_handler(&main_timer,poll_main);btstack_run_loop_set_timer(&main_timer,4);btstack_run_loop_add_timer(&main_timer);btstack_main(0,NULL);btstack_run_loop_execute();
+ heart_rate_init(aacp_send_control);audio_slot_queue_init();input_thread=CreateThread(NULL,0,read_commands,NULL,0,NULL);if(!input_thread){serial_startup_error("input","CreateThread",GetLastError());external_control_stop();audio_bridge_close();timeEndPeriod(1);return 5;}startup_time=GetTickCount();btstack_run_loop_set_timer_handler(&main_timer,poll_main);btstack_run_loop_set_timer(&main_timer,4);btstack_run_loop_add_timer(&main_timer);btstack_main(0,NULL);btstack_run_loop_execute();
  hci_close();audio_bridge_close();btstack_tlv_windows_deinit(&tlv);external_control_stop();CancelSynchronousIo(input_thread);WaitForSingleObject(input_thread,1000);CloseHandle(input_thread);DeleteCriticalSection(&input_lock);timeEndPeriod(1);return 0;
 }

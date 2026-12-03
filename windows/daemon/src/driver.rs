@@ -34,6 +34,11 @@ pub fn prefer_if820() -> bool { mode()==TransportMode::If820 || (mode()==Transpo
 pub enum Driver { Windows(KernelDriver), If820(Arc<crate::if820::Session>) }
 impl Driver {
     pub fn open() -> io::Result<Self> { if prefer_if820() { crate::if820::Session::open().map(Self::If820) } else { KernelDriver::open().map(Self::Windows) } }
+    pub fn open_while(current: impl Fn() -> bool) -> io::Result<Self> {
+        if !current() { return Err(io::Error::new(io::ErrorKind::Interrupted, "Transport opening was cancelled")); }
+        if prefer_if820() { crate::if820::Session::open_while(current).map(Self::If820) }
+        else { KernelDriver::open().map(Self::Windows) }
+    }
     pub fn is_if820(&self) -> bool { matches!(self,Self::If820(_)) }
     pub fn should_switch(&self) -> bool { self.is_if820()!=prefer_if820() }
     pub fn connect(&self, addr:u64, psm:u16) -> io::Result<bool> { match self { Self::Windows(d)=>d.connect(addr,psm), Self::If820(d)=>d.connect() } }

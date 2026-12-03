@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
+#include "serial_config.h"
 
 #define QUEUE_CAPACITY 128
 typedef struct {
@@ -101,7 +102,7 @@ static bool transfer(bool writing, void *buffer, DWORD length, DWORD *transferre
 static DWORD WINAPI reader_thread(void *arg){
  (void)arg;frame_parser parser={0};uint8_t buffer[8192];OVERLAPPED operation={0};
  operation.hEvent=CreateEvent(NULL,TRUE,FALSE,NULL);
- if(!operation.hEvent){fprintf(stderr,"Cannot create PCM read event: %lu\n",GetLastError());goto done;}
+ if(!operation.hEvent){serial_startup_error("pcm","CreateReadEvent",GetLastError());goto done;}
  while(InterlockedCompareExchange(&running,0,0)){
   DWORD got=0;
   if(!transfer(false,buffer,sizeof(buffer),&got,&operation)){
@@ -117,7 +118,7 @@ done:
 static DWORD WINAPI writer_thread(void *arg){
  (void)arg;bridge_frame f;uint8_t buffer[NTPODS_FRAME_MAX+12];OVERLAPPED operation={0};
  operation.hEvent=CreateEvent(NULL,TRUE,FALSE,NULL);
- if(!operation.hEvent){fprintf(stderr,"Cannot create PCM write event: %lu\n",GetLastError());InterlockedExchange(&running,0);return 0;}
+ if(!operation.hEvent){serial_startup_error("pcm","CreateWriteEvent",GetLastError());InterlockedExchange(&running,0);return 0;}
  while(InterlockedCompareExchange(&running,0,0)){
   bool found;EnterCriticalSection(&lock);found=queue_pop(&tx,&f);LeaveCriticalSection(&lock);
   if(!found){WaitForSingleObject(output_event,100);continue;}
@@ -136,17 +137,34 @@ static DWORD WINAPI writer_thread(void *arg){
 }
 bool audio_bridge_open(const char *port){
  char path[64];snprintf(path,sizeof(path),"\\\\.\\%s",port);
- serial=CreateFileA(path,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,NULL);if(serial==INVALID_HANDLE_VALUE){fprintf(stderr,"Cannot open audio port %s: %lu\n",port,GetLastError());return false;}
- DCB dcb={0};dcb.DCBlength=sizeof(dcb);if(!GetCommState(serial,&dcb))goto fail;dcb.BaudRate=3000000;dcb.ByteSize=8;dcb.Parity=NOPARITY;dcb.StopBits=ONESTOPBIT;dcb.fBinary=TRUE;dcb.fOutxCtsFlow=FALSE;dcb.fOutxDsrFlow=FALSE;dcb.fDtrControl=DTR_CONTROL_ENABLE;dcb.fRtsControl=RTS_CONTROL_ENABLE;dcb.fOutX=dcb.fInX=FALSE;dcb.fAbortOnError=FALSE;if(!SetCommState(serial,&dcb))goto fail;
- COMMTIMEOUTS timeouts={MAXDWORD,0,20,0,500};if(!SetCommTimeouts(serial,&timeouts))goto fail;SetupComm(serial,65536,65536);PurgeComm(serial,PURGE_RXCLEAR|PURGE_TXCLEAR);
- InitializeCriticalSection(&lock);initialized=true;output_event=CreateEvent(NULL,FALSE,FALSE,NULL);if(!output_event)goto fail;memset(&rx,0,sizeof(rx));memset(&tx,0,sizeof(tx));next_sequence=0;
+ serial=CreateFileA(path,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,NULL);
+ if(serial==INVALID_HANDLE_VALUE){serial_startup_error("pcm","CreateFile",GetLastError());return false;}
+ DCB dcb={0};dcb.DCBlength=sizeof(dcb);
+ if(!GetCommState(serial,&dcb)){serial_startup_error("pcm","GetCommState",GetLastError());goto fail;}
+ serial_binary_configure(&dcb,3000000,false);
+ if(!SetCommState(serial,&dcb)){serial_startup_error("pcm","SetCommState",GetLastError());goto fail;}
+ COMMTIMEOUTS timeouts={MAXDWORD,0,20,0,500};
+ if(!SetCommTimeouts(serial,&timeouts)){serial_startup_error("pcm","SetCommTimeouts",GetLastError());goto fail;}
+ if(!SetupComm(serial,65536,65536)){serial_startup_error("pcm","SetupComm",GetLastError());goto fail;}
+ // Match the HCI port's explicit clean-session edge. Firmware clears partial
+ // NTPD frames, gain ownership and audio buffers only when DTR really changes.
+ if(!EscapeCommFunction(serial,CLRDTR)){serial_startup_error("pcm","ClearDTR",GetLastError());goto fail;}
+ Sleep(30);
+ if(!EscapeCommFunction(serial,SETDTR)){serial_startup_error("pcm","SetDTR",GetLastError());goto fail;}
+ if(!PurgeComm(serial,PURGE_RXCLEAR|PURGE_TXCLEAR)){serial_startup_error("pcm","PurgeComm",GetLastError());goto fail;}
+ InitializeCriticalSection(&lock);initialized=true;output_event=CreateEvent(NULL,FALSE,FALSE,NULL);
+ if(!output_event){serial_startup_error("pcm","CreateOutputEvent",GetLastError());goto fail;}
+ memset(&rx,0,sizeof(rx));memset(&tx,0,sizeof(tx));next_sequence=0;
  LARGE_INTEGER frequency;
- if(!QueryPerformanceFrequency(&frequency) || frequency.QuadPart<=0)goto fail;
+ if(!QueryPerformanceFrequency(&frequency) || frequency.QuadPart<=0){serial_startup_error("pcm","QueryPerformanceFrequency",0);goto fail;}
  memset(&playback_stats,0,sizeof(playback_stats));
  playback_stats.qpc_frequency=(uint64_t)frequency.QuadPart;
  playback_stats.generation=++open_generation;
  have_received_sequence=false;last_received_sequence=0;InterlockedExchange(&running,1);
- reader=CreateThread(NULL,0,reader_thread,NULL,0,NULL);writer=CreateThread(NULL,0,writer_thread,NULL,0,NULL);if(!reader||!writer)goto fail;
+ reader=CreateThread(NULL,0,reader_thread,NULL,0,NULL);
+ if(!reader){serial_startup_error("pcm","CreateReaderThread",GetLastError());goto fail;}
+ writer=CreateThread(NULL,0,writer_thread,NULL,0,NULL);
+ if(!writer){serial_startup_error("pcm","CreateWriterThread",GetLastError());goto fail;}
  audio_bridge_send(4,NULL,0);return true;
  fail:audio_bridge_close();return false;
 }
@@ -158,7 +176,7 @@ void audio_bridge_close(void){
  // and stack buffers. Join before closing the serial handle or queue lock.
  if(reader){WaitForSingleObject(reader,INFINITE);CloseHandle(reader);reader=NULL;}
  if(writer){WaitForSingleObject(writer,INFINITE);CloseHandle(writer);writer=NULL;}
- if(serial!=INVALID_HANDLE_VALUE){CloseHandle(serial);serial=INVALID_HANDLE_VALUE;}
+ if(serial!=INVALID_HANDLE_VALUE){EscapeCommFunction(serial,CLRDTR);CloseHandle(serial);serial=INVALID_HANDLE_VALUE;}
  if(output_event){CloseHandle(output_event);output_event=NULL;}
  if(initialized){DeleteCriticalSection(&lock);initialized=false;}
 }

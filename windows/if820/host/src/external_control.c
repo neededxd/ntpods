@@ -9,6 +9,7 @@
 #include "external_control.h"
 #include "ntpods_protocol.h"
 #include "diagnostic_queue.h"
+#include "serial_config.h"
 #define PACKET_SLOTS 128
 typedef struct { uint8_t data[NTPODS_CONTROL_MAX]; uint16_t size; bool att, text; } packet;
 static packet queue[PACKET_SLOTS];
@@ -50,15 +51,19 @@ bool external_control_start(bool requested) {
     // Keep machine-readable output separate from BTstack's multi-call printf
     // diagnostics. Otherwise a packet can land halfway through an inquiry log.
     int descriptor=_dup(_fileno(stdout));
-    if (descriptor<0) return false;
+    if (descriptor<0) { serial_startup_error("control","DuplicateStdout",0);return false; }
     protocol_output=_fdopen(descriptor,"wb");
-    if (!protocol_output) { _close(descriptor); return false; }
+    if (!protocol_output) { serial_startup_error("control","OpenProtocolOutput",0);_close(descriptor); return false; }
     setvbuf(protocol_output,NULL,_IONBF,0);
-    if (!freopen("NUL","w",stdout)) { fclose(protocol_output);protocol_output=NULL;return false; }
+    if (!freopen("NUL","w",stdout)) { serial_startup_error("control","RedirectStdout",0);fclose(protocol_output);protocol_output=NULL;return false; }
     InitializeCriticalSection(&lock);
     wake=CreateEventW(NULL,FALSE,FALSE,NULL);
-    if (wake) writer=CreateThread(NULL,0,write_packets,NULL,0,NULL);
-    if (!writer) { if (wake) CloseHandle(wake); DeleteCriticalSection(&lock); return false; }
+    if (!wake) serial_startup_error("control","CreateOutputEvent",GetLastError());
+    else {
+        writer=CreateThread(NULL,0,write_packets,NULL,0,NULL);
+        if (!writer) serial_startup_error("control","CreateOutputThread",GetLastError());
+    }
+    if (!writer) { if (wake) CloseHandle(wake); DeleteCriticalSection(&lock); fclose(protocol_output);protocol_output=NULL;return false; }
     enabled=true;
     return true;
 }

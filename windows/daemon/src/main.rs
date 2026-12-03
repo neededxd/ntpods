@@ -31,6 +31,7 @@ mod hrdb;
 mod le;
 mod media;
 mod micpipe;
+mod power;
 mod rename;
 mod volume;
 mod conv_duck;
@@ -190,6 +191,7 @@ struct Ctx {
     if820_auto_connect: Arc<AtomicBool>,
     if820_retry_blocked: Arc<AtomicBool>,
     shutting_down: Arc<AtomicBool>,
+    power: Arc<power::Events>,
     dongle_flash: Arc<Mutex<dongle_flash::Maintenance>>,
     pipe: Arc<micpipe::MicPipeCell>,
     /// Conversational Awareness volume duck — shared so `apply_command` can
@@ -1477,15 +1479,14 @@ fn queue_if820_action(ctx: &Ctx, action: if820_control::Action) {
 /// Retain a healthy controller through idle, pairing and rejected authentication.
 /// Only this receiver dispatches lifecycle commands, so Stop supersedes queued
 /// Pair/Repair and a failed authentication cannot cause a child restart storm.
-fn wait_if820_ready(ctx: &Ctx, driver: &driver::Driver, fresh: bool) -> bool {
+fn wait_if820_ready(ctx: &Ctx, driver: &driver::Driver, fresh: bool, power_generation: u64) -> bool {
     use if820_control::Action;
     if fresh {
         let mut requests=ctx.if820_requests.lock().unwrap();
-        if !requests.pending() && !ctx.user_disconnected.load(Ordering::Relaxed)
-            && !ctx.if820_retry_blocked.load(Ordering::Relaxed)
-            && (ctx.connect_requested.load(Ordering::Relaxed) || ctx.if820_auto_connect.load(Ordering::Relaxed)) {
+        if requests.connect_fresh(ctx.user_disconnected.load(Ordering::Relaxed),
+            ctx.if820_retry_blocked.load(Ordering::Relaxed), ctx.connect_requested.load(Ordering::Relaxed),
+            ctx.if820_auto_connect.load(Ordering::Relaxed)) {
             ctx.connect_requested.store(true,Ordering::Relaxed);
-            requests.set(Action::Connect);
         }
     }
     let mut action_at: Option<Instant>=None;
@@ -1493,7 +1494,7 @@ fn wait_if820_ready(ctx: &Ctx, driver: &driver::Driver, fresh: bool) -> bool {
     let mut mic_gain_restored = !fresh;
     let mut mic_effects_restored = !fresh;
     loop {
-        if ctx.shutting_down.load(Ordering::Relaxed) || ctx.dongle_flash.lock().unwrap().requested() || if820::flasher_active() || driver.should_switch()
+        if ctx.power.invalidates(power_generation) || ctx.shutting_down.load(Ordering::Relaxed) || ctx.dongle_flash.lock().unwrap().requested() || if820::flasher_active() || driver.should_switch()
             || !driver.if820_alive() || !if820::available() { return false; }
         let host=driver.host_status().unwrap();
         // New hosts start --idle. Restore the saved boost after the first
@@ -1517,6 +1518,7 @@ fn wait_if820_ready(ctx: &Ctx, driver: &driver::Driver, fresh: bool) -> bool {
         }
         // Before HCI readiness Stop can still cancel pending Pair/Connect; no
         // command is written to a controller that is still booting.
+        if ctx.power.invalidates(power_generation) { return false; }
         let action_result = {
             let mut requests=ctx.if820_requests.lock().unwrap();
             if mic_gain_restored && mic_effects_restored && host.value["hci_ready"]==true {
@@ -1541,6 +1543,7 @@ fn wait_if820_ready(ctx: &Ctx, driver: &driver::Driver, fresh: bool) -> bool {
             } else { None }
         };
         if let Some((action,result,reset))=action_result {
+            let power_changed = ctx.power.invalidates(power_generation);
             log(&format!("IF820 action: {action:?} {}",if result.is_ok(){"accepted"}else{"failed"}));
             if reset { ctx.hr_db.end_session(); ctx.clear_link(); }
             if matches!(action,Action::PairReady | Action::PairNewReady) {
@@ -1548,21 +1551,51 @@ fn wait_if820_ready(ctx: &Ctx, driver: &driver::Driver, fresh: bool) -> bool {
                 let mut state=ctx.state.lock().unwrap();
                 state.model.clear();state.firmware.clear();state.serial.clear();
             }
+            let transport_lost = result.as_ref().err().is_some_and(if820::command_transport_lost);
+            if transport_lost || (power_changed && result.is_ok()) {
+                // USB can detach shortly after the wake event. An absent ACK
+                // is not an authentication rejection. Only a saved-peer
+                // Connect is safe to repeat automatically on a fresh child.
+                let latest=driver.host_status();
+                let host_blocked=latest.as_ref().is_some_and(|host|
+                    action_at.is_some_and(|at|host.received>=at) && host.value["retry_blocked"]==true);
+                let disposition={
+                    let mut requests=ctx.if820_requests.lock().unwrap();
+                    let disposition=requests.interrupted(action,ctx.user_disconnected.load(Ordering::Relaxed),
+                        host_blocked || ctx.if820_retry_blocked.load(Ordering::Relaxed));
+                    if matches!(disposition,if820_control::InterruptedAction::AuthenticationBlocked|if820_control::InterruptedAction::PairingUnconfirmed) {
+                        ctx.if820_retry_blocked.store(true,Ordering::Relaxed);
+                        ctx.connect_requested.store(false,Ordering::Relaxed);
+                    }
+                    disposition
+                };
+                log(&format!("IF820 action interrupted: {action:?}; {disposition:?}"));
+                if disposition==if820_control::InterruptedAction::PairingUnconfirmed {
+                    ctx.overlay("Pairing was interrupted before completion could be confirmed. Choose Connect or start pairing again.");
+                }
+                ctx.push_state();
+                return false; // close stale pipes/COM handles before retrying
+            }
             if let Err(error)=result {
-                ctx.if820_retry_blocked.store(true,Ordering::Relaxed);
-                ctx.connect_requested.store(false,Ordering::Relaxed);
+                // A newer manual request supersedes this rejected old action.
+                let requests=ctx.if820_requests.lock().unwrap();
+                if !requests.pending() {
+                    ctx.if820_retry_blocked.store(true,Ordering::Relaxed);
+                    ctx.connect_requested.store(false,Ordering::Relaxed);
+                }
+                drop(requests);
                 ctx.overlay(&format!("IF820 action failed: {error}"));
                 log(&format!("IF820 action failed: {error}"));
             }
             ctx.push_state();
-            if matches!(action,Action::Repair|Action::Pair|Action::PairNew) { return false; }
+            if power_changed || matches!(action,Action::Repair|Action::Pair|Action::PairNew) { return false; }
         }
         // Do not interpret pre-command status as completion of a newer action.
         let current=action_at.is_none_or(|at|host.received>=at);
         if current && host.value["retry_blocked"]==true {
             ctx.if820_retry_blocked.store(true,Ordering::Relaxed);
         }
-        if current && !ctx.if820_retry_blocked.load(Ordering::Relaxed)
+        if current && !ctx.power.invalidates(power_generation) && !ctx.if820_retry_blocked.load(Ordering::Relaxed)
             && ctx.connect_requested.load(Ordering::Relaxed)
             && host.value["pairing"]!=true && matches!(driver.status(),Ok(2)) {
             return true;
@@ -1572,7 +1605,14 @@ fn wait_if820_ready(ctx: &Ctx, driver: &driver::Driver, fresh: bool) -> bool {
     }
 }
 
+fn transport_can_open(ctx: &Ctx, power_generation: u64) -> bool {
+    ctx.power.can_open(power_generation,
+        ctx.dongle_flash.lock().unwrap().requested() || if820::flasher_active(),
+        ctx.shutting_down.load(Ordering::Relaxed))
+}
+
 fn run_receiver(ctx: Ctx) {
+    let mut power_generation = ctx.power.snapshot().generation;
     let mut mac = ctx.mac();
     log("run_receiver: entered");
     let mut buf = [0u8; 8192];
@@ -1623,6 +1663,24 @@ fn run_receiver(ctx: Ctx) {
     };
     loop {
         if ctx.shutting_down.load(Ordering::Relaxed) { return; }
+        let power = ctx.power.snapshot();
+        if power.generation != power_generation {
+            power_generation = power.generation;
+            // Power recovery is transport invalidation, not a user Repair. In
+            // particular it must not clear Stop, pending Pair, or auth blocking.
+            let old = {
+                let mut cell = ctx.driver_cell.lock().unwrap();
+                if cell.as_ref().is_some_and(|driver| driver.is_if820()) { cell.take() } else { None }
+            };
+            if let Some(old) = old {
+                old.close_if820();
+                ctx.hr_db.end_session();
+                ctx.clear_link();
+            }
+            log(&format!("power: IF820 transport invalidated (generation {power_generation}, suspended={})", power.suspended));
+            ctx.push_state();
+        }
+        if power.suspended { thread::sleep(Duration::from_millis(100)); continue; }
         if let Err(e)=if820::own_backend(true) {log(&format!("IF820 ownership: {e}"));thread::sleep(Duration::from_secs(1));continue;}
         let helper_active=if820::flasher_active();
         let flash_requested={
@@ -1701,12 +1759,16 @@ fn run_receiver(ctx: Ctx) {
             let old=ctx.driver_cell.lock().unwrap().take();
             if let Some(old)=old { old.close_if820(); }
         }
-        let driver = match retained.map(Ok).unwrap_or_else(driver::Driver::open) {
+        // A suspend can race the idle gate or the driver's startup delay. Check
+        // both sides of open so no pre-sleep child can become the live session.
+        if !transport_can_open(&ctx, power_generation) { continue; }
+        let driver = match retained.map(Ok).unwrap_or_else(|| driver::Driver::open_while(|| transport_can_open(&ctx, power_generation))) {
             Ok(d) => {
                 log("run_receiver: driver opened");
                 open_fails = 0;
                 d
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 log(&format!("run_receiver: transport open failed: {e}"));
                 ctx.clear_link();
@@ -1731,13 +1793,17 @@ fn run_receiver(ctx: Ctx) {
                 continue;
             }
         };
+        if !transport_can_open(&ctx, power_generation) {
+            driver.close_if820();
+            continue;
+        }
         *ctx.driver_cell.lock().unwrap() = Some(driver.clone());
         {
             let mut s=ctx.state.lock().unwrap();
             s.battery=Default::default();s.anc=0;s.multipoint.clear();s.heart_rate=None;s.heart_rate_age_ms=-1;
             s.connection_transport=if driver.is_if820(){"if820"}else{"windows"}.into();
         }
-        let connected = if driver.is_if820() { wait_if820_ready(&ctx,&driver,fresh) }
+        let connected = if driver.is_if820() { wait_if820_ready(&ctx,&driver,fresh,power_generation) }
             else { driver.connect(mac, aap::PSM_AACP).unwrap_or(false) };
         log(&format!("run_receiver: connect({mac:#x}) = {connected}"));
         if !connected {
@@ -1745,6 +1811,7 @@ fn run_receiver(ctx: Ctx) {
             ctx.clear_link();
             ctx.state.lock().unwrap().transport_status="Waiting for AirPods connection".into();
             *ctx.driver_cell.lock().unwrap()=None;
+            if ctx.power.invalidates(power_generation) { continue; }
             if driver.is_if820() && !ctx.if820_auto_connect.load(Ordering::Relaxed)
                 && !ctx.if820_requests.lock().unwrap().pending() {
                 ctx.connect_requested.store(false,Ordering::Relaxed);
@@ -1884,6 +1951,11 @@ fn run_receiver(ctx: Ctx) {
         let mut att_poll = Instant::now();
         let mut last_att: (i32, u32, u32, i32, u32) = (0, 0, 0, 0, 0);
         loop {
+            if driver.is_if820() && ctx.power.invalidates(power_generation) {
+                driver.close_if820();ctx.hr_db.end_session();ctx.clear_link();
+                *ctx.driver_cell.lock().unwrap()=None;
+                ctx.push_state();break;
+            }
             if ctx.dongle_flash.lock().unwrap().requested() || if820::flasher_active() {
                 driver.close_if820();ctx.hr_db.end_session();ctx.clear_link();
                 *ctx.driver_cell.lock().unwrap()=None;
@@ -1949,7 +2021,9 @@ fn run_receiver(ctx: Ctx) {
                 break;
             }
             let mut got_data = false;
-            if let Ok(n) = driver.recv(2000, &mut buf) {
+            let received = driver.recv(2000, &mut buf);
+            if driver.is_if820() && ctx.power.invalidates(power_generation) { continue; }
+            if let Ok(n) = received {
                 if n > 0 {
                     got_data = true;
                     last_data = Instant::now();
@@ -2674,6 +2748,7 @@ fn main() {
         if820_auto_connect: Arc::new(AtomicBool::new(auto_connect)),
         if820_retry_blocked: Arc::new(AtomicBool::new(false)),
         shutting_down: Arc::new(AtomicBool::new(false)),
+        power: Arc::new(power::Events::default()),
         dongle_flash: Arc::new(Mutex::new(dongle_flash::Maintenance::default())),
         pipe,
         conv_duck: Arc::new(Mutex::new(volume::ConvDuck::default())),
@@ -2686,6 +2761,13 @@ fn main() {
         last_repair: Arc::new(Mutex::new(None)),
         dev_name: Arc::new(Mutex::new(dev_name.clone())),
         mac: Arc::new(AtomicU64::new(mac)),
+    };
+
+    // Keep the registration alive for the daemon lifetime. No hidden window or
+    // UI process is needed, and the callback only publishes atomic state.
+    let _power_notifications = match power::Registration::new(ctx.power.clone()) {
+        Ok(registration) => { log("power: Windows suspend/resume notifications registered"); Some(registration) }
+        Err(error) => { log(&format!("power: could not register suspend/resume notifications: {error}")); None }
     };
 
     // Name the virtual mic after the connected device (elevated task, no UAC).

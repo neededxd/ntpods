@@ -52,6 +52,7 @@
 #include <string.h>
 #include <errno.h>
 #include <stdio.h>
+#include "serial_config.h"
 
 
 
@@ -83,9 +84,10 @@ static OVERLAPPED overlapped_write;
 bool serial_port_open = false;
 static bool transport_failed;
 bool host_hci_transport_failed(void) { return transport_failed; }
-static void fail_transport(const char *message) {
+static void fail_transport(const char *operation, const char *message, DWORD error) {
     transport_failed = true;
-    fprintf(stderr, "HCI transport failure: %s (Windows error %lu)\n", message, GetLastError());
+    serial_startup_error("hci",operation,error);
+    fprintf(stderr, "HCI transport failure: %s (Windows error %lu)\n", message, error);
 }
 
 // -- engine that retries send/receive if not all bytes have been transferred
@@ -102,7 +104,7 @@ static void btstack_uart_windows_send_engine(void){
     if (ok){
         // assert all bytes written
         if (bytes_written != write_bytes_len){
-            if (!bytes_written) { fail_transport("zero-length write"); return; }
+            if (!bytes_written) { fail_transport("WriteFile","zero-length write",ERROR_WRITE_FAULT); return; }
             write_bytes_data += bytes_written;
             write_bytes_len -= bytes_written;
             btstack_uart_windows_send_engine();
@@ -122,7 +124,7 @@ static void btstack_uart_windows_send_engine(void){
 
     DWORD err = GetLastError();
     if (err != ERROR_IO_PENDING){
-        fail_transport("write failed");
+        fail_transport("WriteFile","write failed",err);
         log_error("btstack_uart_windows_send_block: error writing");
         return;
     }
@@ -142,7 +144,7 @@ static void btstack_uart_windows_receive_engine(void){
     if (ok){
         // assert all bytes read
         if (bytes_read != read_bytes_len){
-            if (!bytes_read) { fail_transport("zero-length read"); return; }
+            if (!bytes_read) { fail_transport("ReadFile","zero-length read",ERROR_READ_FAULT); return; }
             read_bytes_data += bytes_read;
             read_bytes_len -= (uint16_t)bytes_read;
             btstack_uart_windows_receive_engine();
@@ -162,7 +164,7 @@ static void btstack_uart_windows_receive_engine(void){
 
     DWORD err = GetLastError();
     if (err != ERROR_IO_PENDING){
-        fail_transport("read failed");
+        fail_transport("ReadFile","read failed",err);
         log_error("error reading");
         return;
     }
@@ -186,7 +188,7 @@ static void btstack_uart_windows_process_write(btstack_data_source_t *ds, btstac
             // IO_INCOMPLETE -> wait for completed
             btstack_run_loop_enable_data_source_callbacks(ds, DATA_SOURCE_CALLBACK_WRITE);
         } else {
-            fail_transport("overlapped write failed");
+            fail_transport("GetWriteResult","overlapped write failed",err);
             log_error("write: error writing");
         }
         return;
@@ -220,7 +222,7 @@ static void btstack_uart_windows_process_read(btstack_data_source_t *ds, btstack
             // IO_INCOMPLETE -> wait for completed
             btstack_run_loop_enable_data_source_callbacks(ds, DATA_SOURCE_CALLBACK_READ);
         } else {
-            fail_transport("overlapped read failed");
+            fail_transport("GetReadResult","overlapped read failed",err);
             log_error("error reading");
         }
         return;
@@ -340,13 +342,12 @@ static int btstack_uart_windows_set_flowcontrol(int flowcontrol){
 }
 
 static int btstack_uart_windows_open(void){
-    transport_failed = false;
-
     // allow to call open again
     if (serial_port_open){
         log_info("Serial port already open");
         return 0;
     }
+    transport_failed = false;
 
     const char * device_name = uart_config->device_name;
     const uint32_t baudrate  = uart_config->baudrate;
@@ -361,7 +362,7 @@ static int btstack_uart_windows_open(void){
                         0);
 
     if (serial_port_handle == INVALID_HANDLE_VALUE){
-        fail_transport("cannot open selected HCI port");
+        fail_transport("CreateFile","cannot open selected HCI port",GetLastError());
         log_error("windows_open: Unable to open port %s", device_name);
         return -1;
     }
@@ -396,43 +397,20 @@ static int btstack_uart_windows_open(void){
     ok = GetCommState(serial_port_handle, &serial_params);
 
     if (!ok){
+        fail_transport("GetCommState","cannot read HCI serial settings",GetLastError());
         log_error("windows_open: Couldn't get serial parameters");
-        fail_transport("cannot read HCI serial settings");
         CloseHandle(serial_port_handle);
         serial_port_handle = INVALID_HANDLE_VALUE;
         return -1;
     }
 
-    // 8-N-1
-    serial_params.ByteSize     = 8; 
-    serial_params.StopBits     = ONESTOPBIT;
-    serial_params.Parity       = NOPARITY;
-
-    // baudrate
-    btstack_uart_windows_set_baudrate_option(&serial_params, baudrate);
-
-    // flow control
-    btstack_uart_windows_set_flowcontrol_option(&serial_params, flowcontrol);
-
-    // parity none
-    btstack_uart_windows_set_parity_option(&serial_params, 0);
-    serial_params.fDtrControl = DTR_CONTROL_ENABLE;
-    serial_params.fRtsControl = RTS_CONTROL_ENABLE;
-    serial_params.fOutX = FALSE;
-    serial_params.fInX = FALSE;
-    serial_params.fBinary = TRUE;
-    serial_params.fParity = FALSE;
-    serial_params.fOutxDsrFlow = FALSE;
-    serial_params.fDsrSensitivity = FALSE;
-    serial_params.fNull = FALSE;
-    serial_params.fErrorChar = FALSE;
-    serial_params.fAbortOnError = FALSE;
+    serial_binary_configure(&serial_params,baudrate,flowcontrol!=0);
 
     // commit changes
     ok = SetCommState(serial_port_handle, &serial_params);
     if (!ok){
+        fail_transport("SetCommState","cannot set HCI serial settings",GetLastError());
         log_error("windows_open: Couldn't serial parameters");
-        fail_transport("cannot set HCI serial settings");
         CloseHandle(serial_port_handle);
         serial_port_handle = INVALID_HANDLE_VALUE;
         return -1;
@@ -441,14 +419,14 @@ static int btstack_uart_windows_open(void){
     // Windows may retain DTR from enumeration or an earlier process. Force an
     // actual low-to-high transition so each session starts with clean bridge FIFOs.
     if (!EscapeCommFunction(serial_port_handle, CLRDTR)){
-        fail_transport("cannot clear HCI DTR");
+        fail_transport("ClearDTR","cannot clear HCI DTR",GetLastError());
         CloseHandle(serial_port_handle);
         serial_port_handle = INVALID_HANDLE_VALUE;
         return -1;
     }
     Sleep(30);
     if (!EscapeCommFunction(serial_port_handle, SETDTR)){
-        fail_transport("cannot assert HCI DTR");
+        fail_transport("SetDTR","cannot assert HCI DTR",GetLastError());
         CloseHandle(serial_port_handle);
         serial_port_handle = INVALID_HANDLE_VALUE;
         return -1;
@@ -456,14 +434,28 @@ static int btstack_uart_windows_open(void){
     // Allow the Windows serial interface to settle before the first HCI command.
     // The bridge resets the radio only at device boot, before USB enumeration.
     Sleep(2500);
-    PurgeComm(serial_port_handle, PURGE_RXCLEAR | PURGE_TXCLEAR);
+    if (!PurgeComm(serial_port_handle, PURGE_RXCLEAR | PURGE_TXCLEAR)) {
+        fail_transport("PurgeComm","cannot purge HCI queues",GetLastError());
+        goto failed_open;
+    }
     COMMTIMEOUTS timeouts = {0};
-    SetCommTimeouts(serial_port_handle, &timeouts);
+    if (!SetCommTimeouts(serial_port_handle, &timeouts)) {
+        fail_transport("SetCommTimeouts","cannot set HCI timeouts",GetLastError());
+        goto failed_open;
+    }
     // setup overlapped structures for async io
     memset(&overlapped_read,  0, sizeof(overlapped_read));
     memset(&overlapped_write, 0, sizeof(overlapped_write));
     overlapped_read.hEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (!overlapped_read.hEvent) {
+        fail_transport("CreateReadEvent","cannot create HCI read event",GetLastError());
+        goto failed_open;
+    }
     overlapped_write.hEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (!overlapped_write.hEvent) {
+        fail_transport("CreateWriteEvent","cannot create HCI write event",GetLastError());
+        goto failed_open;
+    }
 
     // setup read + write data sources
     transport_data_source_read.source.handle = overlapped_read.hEvent;
@@ -476,6 +468,14 @@ static int btstack_uart_windows_open(void){
     serial_port_open = true;
 
     return 0;
+failed_open:
+    if (overlapped_read.hEvent) CloseHandle(overlapped_read.hEvent);
+    if (overlapped_write.hEvent) CloseHandle(overlapped_write.hEvent);
+    overlapped_read.hEvent=overlapped_write.hEvent=NULL;
+    EscapeCommFunction(serial_port_handle,CLRDTR);
+    CloseHandle(serial_port_handle);
+    serial_port_handle=INVALID_HANDLE_VALUE;
+    return -1;
 } 
 
 static int btstack_uart_windows_close_new(void){
