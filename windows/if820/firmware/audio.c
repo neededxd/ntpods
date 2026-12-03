@@ -31,6 +31,11 @@ void audio_reset(void) {
     play_read=play_write=mic_read=mic_write=0;
     mic_primed=false;
 }
+void audio_reset_configuration(void) {
+    // USB reset/SET_CONFIGURATION returns streaming interfaces to alternate 0.
+    // A CDC close alone must retain the Windows audio interfaces' open flags.
+    audio_reset();speaker_open=false;mic_open=false;
+}
 void audio_set_gain_bypass(bool enabled) {
     if (gain_bypass==enabled) return;
     gain_bypass=enabled;

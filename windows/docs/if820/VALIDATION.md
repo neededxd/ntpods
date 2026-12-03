@@ -869,6 +869,25 @@ specific path is covered by the regression replay, not a claimed physical
 fault injection. Microphone capture and heart-rate monitoring were inactive
 during this check.
 
+## Windows sleep and IF820 reconnection, 3 December 2026
+
+After the overnight sleep, the old companion shut down its controller at
+09:25:35 UTC. Later launches exited before sending an initial status. Windows
+listed both serial interfaces as present and healthy. A probe that held the
+same ports exclusively could read the cached serial configuration, but changing
+line settings, toggling DTR and writing to either port all returned Win32 error
+31. A physical replug restored USB communication. The existing bond then
+authenticated successfully, and NTPods reported active Bluetooth playback and
+both earbud batteries. No re-pair command was issued.
+
+To repeat the end-to-end check, enable automatic connection, verify connected
+audio, put the AirPods away and put Windows to sleep. After waking Windows,
+take the AirPods out and play audio without pressing Connect. In **Debug log**
+look for the Windows power transition, a fresh radio-ready status, successful
+authentication and `Media START accepted`. Check that sound plays through both
+earbuds. For a separate negative check, use **Stop retries** before sleeping
+and verify that NTPods waits for **Connect** after wake.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

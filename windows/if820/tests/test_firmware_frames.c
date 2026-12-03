@@ -17,6 +17,11 @@ static uint32_t write_room;
 static uint8_t outgoing[8192];
 static size_t outgoing_count;
 static unsigned playback_sends,gain_transitions;
+static unsigned watchdog_feeds,normal_reboots,usb_detaches,bootsel_calls;
+static unsigned configuration_resets;
+static usb_hw_t usb_registers;
+usb_hw_t *usb_hw=&usb_registers;
+static bool usb_mounted=true;
 
 absolute_time_t get_absolute_time(void) { return simulated_ms; }
 uint32_t to_ms_since_boot(absolute_time_t value) { return (uint32_t)value; }
@@ -46,10 +51,15 @@ bool uart_is_readable(void *uart) { (void)uart;return false; }
 bool uart_is_writable(void *uart) { (void)uart;return true; }
 char uart_getc(void *uart) { (void)uart;return 0; }
 void uart_putc_raw(void *uart,char value) { (void)uart;(void)value; }
-void reset_usb_boot(uint32_t mask,uint32_t disable) { (void)mask;(void)disable; }
+void reset_usb_boot(uint32_t mask,uint32_t disable) { (void)mask;(void)disable;bootsel_calls++; }
 void tight_loop_contents(void) {}
+void watchdog_enable(uint32_t delay_ms,bool pause_on_debug) { assert(delay_ms==8000&&!pause_on_debug); }
+void watchdog_update(void) { watchdog_feeds++; }
+void watchdog_reboot(uint32_t pc,uint32_t sp,uint32_t delay_ms) { assert(!pc&&!sp&&delay_ms==1);normal_reboots++; }
 bool tusb_init(void) { return true; }
 void tud_task(void) {}
+bool tud_mounted(void) { return usb_mounted; }
+bool tud_disconnect(void) { usb_detaches++;usb_mounted=false;return true; }
 bool tud_cdc_n_connected(uint8_t itf) { return itf==1 && pcm_connected; }
 uint32_t tud_cdc_n_available(uint8_t itf) { return itf==1?(uint32_t)(incoming_count-incoming_read):0; }
 uint32_t tud_cdc_n_read(uint8_t itf,void *buffer,uint32_t len) {
@@ -67,6 +77,7 @@ uint32_t tud_cdc_n_write(uint8_t itf,const void *buffer,uint32_t len) {
 }
 uint32_t tud_cdc_n_write_flush(uint8_t itf) { (void)itf;return 0; }
 void audio_reset(void) {}
+void audio_reset_configuration(void) { configuration_resets++; }
 void audio_set_gain_bypass(bool enabled) { if(bypass_applied!=enabled)gain_transitions++;bypass_applied=enabled; }
 void audio_state(uint8_t state[4]) { memset(state,0,4); }
 void audio_stats(uint32_t *under,uint32_t *pd,uint32_t *md) { *under=*pd=*md=0; }
@@ -143,8 +154,62 @@ static void test_gain_control(void) {
     write_room=0;
 }
 
+static void test_usb_recovery_wiring(void) {
+    uint8_t frame[20];clear_parser();write_room=0;
+    usb_recovery_state=(usb_recovery){0};usb_mounted=true;pcm_connected=true;
+    // Mic samples, DTR and invalid protocol controls cannot arm reboot policy.
+    header(frame,FRAME_MIC,2);feed(frame,14);assert(!usb_recovery_state.armed);
+    tud_cdc_line_state_cb(1,true,false);assert(!usb_recovery_state.armed);
+    gain_command(frame,2,1);feed(frame,20);assert(!usb_recovery_state.armed);
+    header(frame,FRAME_GET_STATE,1);feed(frame,13);assert(!usb_recovery_state.armed);
+    header(frame,FRAME_GET_STATE,0);pcm_connected=false;feed(frame,12);assert(!usb_recovery_state.armed);
+    pcm_connected=true;feed(frame,12);assert(usb_recovery_state.armed);
+    usb_recovery_state=(usb_recovery){0};gain_command(frame,0,2);feed(frame,20);assert(usb_recovery_state.armed);
+
+    // Use real firmware event hook timestamps, even with no poll between events.
+    simulated_ms=20000;usb_hw->sof_rd=20;tud_event_hook_cb(0,DCD_EVENT_SUSPEND,true);
+    simulated_ms+=4000;tud_event_hook_cb(0,DCD_EVENT_RESUME,true);
+    firmware_poll();assert(!usb_detaches); // allow a fresh host handshake first
+    simulated_ms+=USB_RECOVERY_HEALTH_GRACE_MS;
+    unsigned feeds=watchdog_feeds,sends=playback_sends;
+    firmware_poll();assert(usb_detaches==1&&!normal_reboots&&watchdog_feeds==feeds+1);
+    assert(playback_sends==sends); // no audio/HCI poll after detach commitment
+    simulated_ms+=399;firmware_poll();assert(normal_reboots==0);
+    simulated_ms++;firmware_poll();assert(normal_reboots==1&&!bootsel_calls);
+    feeds=watchdog_feeds;firmware_poll();assert(normal_reboots==1&&watchdog_feeds==feeds);
+
+    // Hardware restart clears policy. No repeated reboot without new evidence.
+    usb_recovery_state=(usb_recovery){0};usb_mounted=true;
+    simulated_ms+=100000;firmware_poll();assert(usb_detaches==1&&normal_reboots==1);
+    assert(watchdog_feeds==feeds+1);
+
+    // A bus reset/mount keeps qualified evidence until a valid new handshake,
+    // while clearing stale protocol state for the fresh configuration.
+    header(frame,FRAME_GET_STATE,0);feed(frame,12);
+    tud_event_hook_cb(0,DCD_EVENT_SUSPEND,true);simulated_ms+=5000;
+    unsigned resets=configuration_resets;
+    tud_event_hook_cb(0,DCD_EVENT_BUS_RESET,true);firmware_poll();
+    assert(configuration_resets==resets+1&&!usb_configuration_pending);
+    tud_mount_cb();
+    tud_event_hook_cb(0,DCD_EVENT_RESUME,true);firmware_poll();
+    assert(!usb_recovery_state.armed&&usb_recovery_state.qualified&&usb_detaches==1&&input_count==0);
+    feed(frame,12);assert(usb_recovery_state.armed&&!usb_recovery_state.qualified);
+    simulated_ms+=10;usb_hw->sof_rd++;firmware_poll();assert(usb_detaches==1);
+
+    // Firmware update requests keep their existing BOOTSEL path and win over
+    // simultaneously latched automatic normal-reboot evidence.
+    tud_event_hook_cb(0,DCD_EVENT_SUSPEND,true);simulated_ms+=5000;
+    tud_event_hook_cb(0,DCD_EVENT_RESUME,true);
+    cdc_line_coding_t coding={1200};tud_cdc_line_coding_cb(1,&coding);
+    firmware_poll();assert(usb_detaches==1&&!bootsel_calls);
+    simulated_ms+=150;firmware_poll();assert(bootsel_calls==1&&normal_reboots==1);
+    boot_pending=false;usb_recovery_state=(usb_recovery){0};
+    puts("Firmware USB recovery wiring: valid protocol only, IRQ event stamps, health grace, detach delay, watchdog feed, normal reset, mount cleanup and BOOTSEL precedence PASS");
+}
+
 int main(void) {
     test_gain_control();
+    test_usb_recovery_wiring();
     uint8_t frame[FRAME_MAX_PAYLOAD+12];
     header(frame,FRAME_MIC,4);frame[12]=1;frame[13]=2;frame[14]=3;frame[15]=4;
     clear_parser();

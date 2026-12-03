@@ -34,6 +34,8 @@ jobs:
         shell: pwsh
         run: |
           ./windows/scripts/Build-Host.ps1
+          ./windows/if820/tests/run-firmware-tests.cmd
+          if ($LASTEXITCODE) { throw 'Native firmware regressions failed' }
           python ./windows/if820/scripts/Measure-PlaybackLatency.py --self-test
           if ($LASTEXITCODE) { throw 'Software latency probe tests failed' }
           ./windows/scripts/Build-Daemon.ps1 -Test

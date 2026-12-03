@@ -7,8 +7,12 @@
 #include "hardware/uart.h"
 #include "hardware/irq.h"
 #include "hardware/sync.h"
+#include "hardware/watchdog.h"
+#include "hardware/structs/usb.h"
 #include "tusb.h"
+#include "device/dcd.h"
 #include "bridge.h"
+#include "usb_recovery.h"
 
 #define HCI_UART uart0
 #define HCI_RX_SIZE 8192u
@@ -31,9 +35,33 @@ static uint32_t input_last;
 #define GAIN_LEASE_MS 2500u
 static bool gain_active,gain_status_pending=true;
 static uint32_t gain_refreshed,gain_nonce,last_gain_status;
+static volatile usb_recovery usb_recovery_state;
+static volatile bool usb_configuration_pending;
 
 static uint32_t milliseconds(void) { return to_ms_since_boot(get_absolute_time()); }
 static bool elapsed(uint32_t now,uint32_t target) { return (int32_t)(now-target)>=0; }
+static uint16_t usb_frame_number(void) { return (uint16_t)(usb_hw->sof_rd&0x7ffu); }
+static void valid_host_protocol(void) {
+    uint32_t flags=save_and_disable_interrupts();
+    usb_recovery_arm(&usb_recovery_state,milliseconds(),usb_frame_number());
+    restore_interrupts(flags);
+}
+// TinyUSB calls this when queueing events, including in the USB IRQ. Capture
+// time here so a suspend+resume between main-loop polls cannot disappear.
+// All other events (including ordinary transfers) take the constant-time return.
+void tud_event_hook_cb(uint8_t rhport,uint32_t eventid,bool in_isr) {
+    (void)rhport;(void)in_isr;
+    if (eventid!=DCD_EVENT_SUSPEND && eventid!=DCD_EVENT_RESUME &&
+        eventid!=DCD_EVENT_BUS_RESET && eventid!=DCD_EVENT_UNPLUGGED) return;
+    uint32_t flags=save_and_disable_interrupts();
+    if (eventid==DCD_EVENT_SUSPEND) usb_recovery_suspend(&usb_recovery_state,milliseconds(),usb_frame_number());
+    else if (eventid==DCD_EVENT_RESUME) usb_recovery_resume(&usb_recovery_state,milliseconds());
+    else {
+        usb_recovery_boundary(&usb_recovery_state,milliseconds(),eventid==DCD_EVENT_BUS_RESET);
+        if (eventid==DCD_EVENT_BUS_RESET) usb_configuration_pending=true;
+    }
+    restore_interrupts(flags);
+}
 static void reset_gain_control(void) {
     gain_active=false; gain_refreshed=0; gain_nonce=0;
     audio_set_gain_bypass(false);
@@ -41,6 +69,7 @@ static void reset_gain_control(void) {
 }
 static void receive_gain_control(const uint8_t *data,uint16_t len) {
     if (!tud_cdc_n_connected(1) || len!=8 || data[0]!=1 || data[1]>1 || data[2]!=0 || data[3]!=0) return;
+    valid_host_protocol();
     gain_active=data[1]!=0;
     gain_nonce=(uint32_t)data[4]|((uint32_t)data[5]<<8)|((uint32_t)data[6]<<16)|((uint32_t)data[7]<<24);
     if (gain_active) gain_refreshed=milliseconds();
@@ -104,9 +133,19 @@ void tud_cdc_line_coding_cb(uint8_t itf,const cdc_line_coding_t *coding) {
     // Explicit recovery path on PCM port; the audio host always uses 3 Mbaud.
     if (itf==1 && coding->bit_rate==1200) { boot_pending=true; boot_deadline=milliseconds()+150; }
 }
-void tud_umount_cb(void) {
-    hci_open=false; pcm_open=false; set_hci_open(false); reset_gain_control(); audio_reset();
+static void usb_configuration_boundary(bool mounted) {
+    uint32_t flags=save_and_disable_interrupts();
+    usb_recovery_boundary(&usb_recovery_state,milliseconds(),mounted);
+    usb_configuration_pending=false;
+    restore_interrupts(flags);
+    hci_open=false; pcm_open=false; set_hci_open(false); reset_gain_control(); audio_reset_configuration();
     input_count=0; input_target=12; state_pending=true;
+}
+void tud_umount_cb(void) { usb_configuration_boundary(false); }
+void tud_mount_cb(void) {
+    // BUS_RESET does not invoke TinyUSB's unmount callback. A new configuration
+    // still needs fresh UART/CDC parser state before the host opens its ports.
+    usb_configuration_boundary(true);
 }
 void bridge_state_changed(void) { state_pending=true; }
 bool bridge_send(uint8_t type,const void *payload,uint16_t len) {
@@ -122,7 +161,9 @@ static void receive_frame(void) {
     uint16_t len=(uint16_t)(input[6]|((uint16_t)input[7]<<8));
     if (input[5]!=0) return;
     if (input[4]==FRAME_MIC && (len&1)==0) audio_receive_mic(input+12,len);
-    if (input[4]==FRAME_GET_STATE && len==0) state_pending=true;
+    if (input[4]==FRAME_GET_STATE && len==0 && tud_cdc_n_connected(1)) {
+        valid_host_protocol();state_pending=true;
+    }
     if (input[4]==FRAME_GAIN_CONTROL) receive_gain_control(input+12,len);
 }
 static void pcm_poll(void) {
@@ -197,6 +238,42 @@ static void hci_poll(void) {
     gpio_put(3,hci_write-hci_read > HCI_RX_SIZE-1024);
     tud_cdc_n_write_flush(0);
 }
+static void firmware_poll(void) {
+    tud_task();
+    uint32_t now=milliseconds();
+    // An explicit firmware update always wins over automatic application reboot.
+    if (boot_pending) {
+        if (elapsed(now,boot_deadline)) reset_usb_boot(0,0);
+        watchdog_update();return;
+    }
+    // A bus reset need not reach SET_CONFIGURATION (for example a failed wake
+    // enumeration). Clear stale interface flags in main context either way.
+    // mount already clears this flag, preserving any later SET_INTERFACE event
+    // handled within the same tud_task call.
+    if (usb_configuration_pending) usb_configuration_boundary(false);
+    // Consume a new host handshake before evaluating an expired wake grace.
+    // After detach commitment no bridge/audio work is performed.
+    if (!usb_recovery_state.phase) { hci_poll();pcm_poll(); }
+    now=milliseconds();
+    uint32_t flags=save_and_disable_interrupts();
+    if (usb_recovery_needs_sample(&usb_recovery_state,now))
+        usb_recovery_sample(&usb_recovery_state,now,usb_frame_number(),tud_mounted());
+    usb_recovery_action action=usb_recovery_poll(&usb_recovery_state,now);
+    restore_interrupts(flags);
+    if (action==USB_RECOVERY_DETACH) {
+        // Wait until wake, then show a real disconnect to Windows. Stop HCI IRQ
+        // work before detaching; the normal boot path also resets the radio.
+        uart_set_irq_enables(HCI_UART,false,false);
+        if (hci_open) gpio_put(3,1);
+        tud_disconnect();watchdog_update();return;
+    }
+    if (action==USB_RECOVERY_DETACHED_WAIT) { watchdog_update();return; }
+    if (action==USB_RECOVERY_REBOOT) { watchdog_reboot(0,0,1);return; }
+    if (action==USB_RECOVERY_REBOOT_WAIT) return; // do not extend the 1 ms reset
+    // Feed only after every main-loop stage completes. USB suspend is harmless
+    // when the loop still runs; a genuinely blocked stage resets within 8 s.
+    watchdog_update();
+}
 int main(void) {
     // The unused peripheral UART is also wired to the module: do not leave
     // RP2040 reset pull-downs asserting any of its inputs at radio startup.
@@ -215,10 +292,8 @@ int main(void) {
     irq_set_exclusive_handler(UART0_IRQ,uart_rx_irq); irq_set_enabled(UART0_IRQ,true);
     uart_set_irq_enables(HCI_UART,true,false);
     tusb_init();
+    watchdog_enable(USB_MAIN_WATCHDOG_MS,false);
     while (true) {
-        tud_task();
-        uint32_t now=milliseconds();
-        if (boot_pending && elapsed(now,boot_deadline)) reset_usb_boot(0,0);
-        hci_poll(); pcm_poll(); tight_loop_contents();
+        firmware_poll();tight_loop_contents();
     }
 }

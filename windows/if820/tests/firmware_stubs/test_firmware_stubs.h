@@ -7,6 +7,9 @@ typedef uint64_t absolute_time_t;
 typedef unsigned int uint;
 typedef struct { uint32_t bit_rate; } cdc_line_coding_t;
 typedef struct { uint32_t fr, rsr, dr; } uart_hw_t;
+typedef struct { uint32_t sof_rd; } usb_hw_t;
+extern usb_hw_t *usb_hw;
+enum { DCD_EVENT_BUS_RESET=1,DCD_EVENT_UNPLUGGED,DCD_EVENT_SUSPEND,DCD_EVENT_RESUME };
 #define uart0 ((void *)1)
 #define UART0_IRQ 0
 #define GPIO_OUT 1
@@ -44,8 +47,13 @@ char uart_getc(void *uart);
 void uart_putc_raw(void *uart,char value);
 void reset_usb_boot(uint32_t mask,uint32_t disable);
 void tight_loop_contents(void);
+void watchdog_enable(uint32_t delay_ms,bool pause_on_debug);
+void watchdog_update(void);
+void watchdog_reboot(uint32_t pc,uint32_t sp,uint32_t delay_ms);
 bool tusb_init(void);
 void tud_task(void);
+bool tud_mounted(void);
+bool tud_disconnect(void);
 bool tud_cdc_n_connected(uint8_t itf);
 uint32_t tud_cdc_n_available(uint8_t itf);
 uint32_t tud_cdc_n_read(uint8_t itf,void *buffer,uint32_t len);

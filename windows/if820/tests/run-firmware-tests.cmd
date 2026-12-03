@@ -17,4 +17,8 @@ if errorlevel 1 exit /b 1
 cl /nologo /W4 /WX /std:c11 /Od /RTC1 /Zi /Itests\firmware_stubs /Fe:build-tests\firmware-audio-gain.exe /Fo:build-tests\ /Fd:build-tests\firmware-audio-gain.pdb tests\test_firmware_audio_gain.c
 if errorlevel 1 exit /b 1
 build-tests\firmware-audio-gain.exe
+if errorlevel 1 exit /b 1
+cl /nologo /W4 /WX /std:c11 /Od /RTC1 /Zi /Fe:build-tests\usb-recovery.exe /Fo:build-tests\ /Fd:build-tests\usb-recovery.pdb tests\test_usb_recovery.c
+if errorlevel 1 exit /b 1
+build-tests\usb-recovery.exe
 exit /b %errorlevel%

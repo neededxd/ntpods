@@ -48,6 +48,19 @@ For a different pair of AirPods, use **Pair different** in that same dialog. Thi
 
 Pairing stops after 120 seconds if it cannot complete. A rejected authentication or pairing handshake also pauses automatic retries, with a readable status in the app, instead of repeatedly making the AirPods reconnect. Correct the cause, then choose **Connect** to try the saved pairing or **Pair / re-pair AirPods** to replace it. **Stop retries** cancels the attempt at any point; automatic recovery does not delete saved bonds.
 
+## Reconnect after Windows sleep
+
+For automatic reconnection after sleep, use the updated NTPods app and bridge
+firmware **0.2.1**. Existing dongles can be updated in **Settings → Flash USB
+dongle**. Leave **Connect automatically when the IF820 is attached** enabled.
+Wake the PC and take the AirPods out of the case. The bridge can briefly
+disappear from Windows as it reconnects USB. NTPods then opens the two serial
+ports again and connects using the saved pairing. An explicit **Stop retries**
+still applies after wake.
+
+If an older bridge is already stuck and the updater cannot reach it, unplug
+the dongle for five seconds and plug it back in before opening the updater.
+
 ## Debug log
 
 Open **Debug log** from the device header, Settings, or the tray menu, including while the app is minimized or disconnected. It follows these local files in one window:
@@ -61,7 +74,7 @@ Logs stay local and are never uploaded automatically. The existing daemon log ca
 
 ## AirPods and Windows volume
 
-The new synchronized-volume path requires bridge firmware **0.2.0** and the
+The synchronized-volume path requires bridge firmware **0.2.0 or later** and the
 matching companion/daemon. It connects AirPods volume gestures to the Windows
 and NTPods percentage, and sends Windows slider changes back to the AirPods.
 Conversation Awareness reductions use that same control path; a successfully

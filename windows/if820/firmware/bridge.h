@@ -12,6 +12,7 @@ void bridge_state_changed(void);
 void audio_send_pending(void);
 void audio_receive_mic(const uint8_t *data, uint16_t length);
 void audio_reset(void);
+void audio_reset_configuration(void);
 void audio_set_gain_bypass(bool enabled);
 void audio_state(uint8_t state[4]);
 void audio_stats(uint32_t *underrun, uint32_t *playback_drop, uint32_t *mic_drop);

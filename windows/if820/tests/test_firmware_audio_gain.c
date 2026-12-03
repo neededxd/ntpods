@@ -67,6 +67,11 @@ int main(void) {
     receive_pcm();bridge_writable=false;audio_send_pending();assert(play_write!=play_read);
     bridge_writable=true;audio_send_pending();assert_output(false,false);assert(play_write==play_read);
     assert(mic_read==saved_mic_read && mic_write==saved_mic_write && mic_primed);
+    speaker_open=true;mic_open=true;
+    audio_reset();assert(speaker_open&&mic_open); // an ordinary CDC boundary
+    audio_reset_configuration();
+    uint8_t state[4];audio_state(state);
+    assert(!state[0]&&!state[1]&&!mic_primed&&mic_read==mic_write&&play_read==play_write);
     puts("Firmware PCM gain tests passed: legacy scaling, leased bypass, hard mute, boundary discard, live volume cache and microphone preservation.");
     return 0;
 }
