@@ -35,6 +35,15 @@ Each command is one ASCII JSON object followed by a newline. Optional `id` is an
 | `disconnect` | `cmd` | Disconnect the peer and stop automatic reconnect until requested again. |
 | `heart_rate` | `cmd`, `enabled` | Standalone only; rejected in external mode because the main daemon owns RTBuddy activation/decoding/history. |
 
+In automatic microphone mode, closing the Windows capture stream ends local mic
+delivery immediately. If the USB playback stream is still open, the host keeps
+an already-started AirPods mic uplink armed and discards incoming mic packets
+before decoding. Sending the AirPods mic STOP command during stereo playback
+can silence one earbud. Reopening capture during the same playback session
+resumes delivery on that uplink. Closing playback with no mic demand, explicitly
+turning the microphone off, or disconnecting releases the uplink. An application
+that keeps playback open can therefore extend radio use and earbud battery drain.
+
 Examples:
 
 ```json
@@ -172,6 +181,16 @@ been physically exercised. See [the validation record](VALIDATION.md) for the
 separate audio and connection checks.
 
 ## Local diagnostic viewer
+
+For a one-ear dropout, note the time and look at the existing `PLAY` lines. Each
+reports one window of AAC-ELD encoder input. `rms=L/R` and `peak=L/R` give
+left and right levels in 16-bit PCM units (peak full scale is 32768).
+`pcm_frames` counts all stereo frames passed to the encoder, including padding.
+`pcm_real` counts frames supplied from the playback queue. With known stereo
+content, a sustained zero on one side helps locate silence before encoding.
+The host cannot measure the sound produced by either earbud. When available,
+the daemon also logs changes in the earbuds' reported wear states. Their
+primary and secondary roles can switch between left and right.
 
 The main app's single-instance Debug log window follows `%LOCALAPPDATA%\NTPods\daemon.log` and `%LOCALAPPDATA%\NTPods\if820.log`, with source labels. It is accessible from the device header, Settings and tray menu even without a connected peer. It reads on a background task, starting with at most the latest 64 KiB of each file and consuming at most 64 KiB per source per poll. Files are opened with read/write/delete sharing, and the reader detects truncation and replacement. UTF-8 and incomplete lines are carried across reads; displayed lines are bounded. The UI retains at most 2,000 lines and 262,144 characters and waits for each dispatched update, preventing an unbounded UI backlog. Closing the window cancels its reader.
 

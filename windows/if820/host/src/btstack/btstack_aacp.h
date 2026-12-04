@@ -44,13 +44,15 @@ void aacp_get_telemetry(ntpods_telemetry *state);
 
 // --- Hi-res mic stream ---
 
-// Send the mic START / STOP byte sequences. If the channel is not open yet,
-// START is remembered and fired once it is. START also arms the per-second
-// RX statistics report; STOP stops it.
-void aacp_mic_start(void);
-void aacp_mic_stop(void);
+// Set local capture/manual demand and current USB playback state. Automatic
+// capture release immediately clears/gates local PCM but retains an already
+// armed remote uplink during playback. Explicit disable overrides retention
+// when no demand remains. Channel loss preserves demand, never armed state.
+void aacp_mic_update(bool requested, bool playback, bool explicit_disable);
+// Main-loop retry for deferred/queue-full lifecycle commands; no busy loop.
+void aacp_mic_poll(uint32_t now);
 
-// True between aacp_mic_start() and aacp_mic_stop()/channel close.
+// True only while local microphone delivery is requested and remotely armed.
 bool aacp_mic_active(void);
 
 #endif // BTSTACK_AACP_H

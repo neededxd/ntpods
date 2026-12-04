@@ -45,7 +45,7 @@ static unsigned status_ticks;
 static HANDLE input_thread;
 static CRITICAL_SECTION input_lock;
 static char commands[32][NTPODS_COMMAND_MAX];
-static bool mic_automatic=true, mic_manual, mic_desired;
+static bool mic_automatic=true, mic_manual;
 static bool ack_has_id;
 static uint32_t ack_id;
 static const char *ack_channel="";
@@ -98,7 +98,10 @@ static void volume_event(const char *origin,uint8_t volume,uint32_t epoch,uint32
 }
 static void volume_boundary(void){audio_bridge_discard_playback();audio_playback_gain_boundary();}
 static void ack(const char *command,bool ok,const char *error){char id[32]="";if(ack_has_id)snprintf(id,sizeof(id),",\"id\":%u",ack_id);external_control_printf("@NTPODS {\"event\":\"ack\",\"cmd\":\"%s\",\"ok\":%s,\"error\":\"%s\",\"channel\":\"%s\"%s}\n",command,ok?"true":"false",error?error:"",ack_channel,id);}
-static void update_microphone(void){bool want=mic_manual||(mic_automatic&&mic_active);if(want!=mic_desired){mic_desired=want;if(want)aacp_mic_start();else aacp_mic_stop();}}
+static void update_microphone(bool explicit_disable){
+ bool want=mic_manual||(mic_automatic&&mic_active);
+ aacp_mic_update(want,playback_active,explicit_disable&&!want);
+}
 static void handle_command(const char *line){
  ack_has_id=false;ack_channel="";
  if(!strcmp(line,"{\"cmd\":\"quit\"}")){shutdown_requested=true;return;}
@@ -111,7 +114,16 @@ static void handle_command(const char *line){
  case NTPODS_ANC: {bool ok=aacp_set_anc(command.mode);ack("anc",ok,ok?"":"AirPods control channel not ready");break;}
  case NTPODS_HEART_RATE:if(external_control_enabled()){ack("heart_rate",false,"Heart rate is owned by the NTPods app");break;}heart_rate_set_enabled(command.enabled);ack("heart_rate",true,"");status();break;
  case NTPODS_RAW_SEND:{ack_channel=command.att?"att":"aacp";bool ok=external_control_enabled()&&(command.att?att_bridge_send(command.data,command.size):aacp_send_control(command.data,command.size));ack("raw_send",ok,ok?"":"Control channel unavailable, packet exceeds MTU, or queue full");break;}
- case NTPODS_MIC_MODE:mic_automatic=command.automatic;mic_manual=command.manual;update_microphone();ack("mic_mode",true,"");status();break;
+ case NTPODS_MIC_MODE:{
+  // Repeated automatic-mode synchronization is not an explicit disable.
+  // Another live automatic/manual demand still takes precedence in update.
+  bool disabled=(mic_automatic&&!command.automatic)||(mic_manual&&!command.manual)
+      ||(!command.automatic&&!command.manual);
+  mic_automatic=command.automatic;
+  mic_manual=command.manual;
+  update_microphone(disabled);
+  ack("mic_mode",true,"");status();break;
+ }
  case NTPODS_MIC_GAIN:{bool ok=aacp_mic_set_gain_db(command.mic_gain_db);ack("mic_gain",ok,ok?"":"Microphone gain must be between 0 and 24 dB");status();break;}
  case NTPODS_MIC_EFFECTS:{bool ok=aacp_mic_set_effects(&command.mic_effects);ack("mic_effects",ok,ok?"":"Microphone processing is unavailable or settings are invalid");status();break;}
  case NTPODS_DISCONNECT:if(hci_ready){a2dp_source_disconnect_peer();external_control_diagnostic("Connection stopped by user");ack("disconnect",true,"");status();}else ack("disconnect",false,"Bluetooth controller not ready");break;
@@ -125,7 +137,7 @@ static DWORD WINAPI read_commands(void *arg){(void)arg;char line[NTPODS_COMMAND_
 static void shutdown_stop_work(void){
  external_control_diagnostic("Bluetooth shutdown requested; waiting for controller OFF");
  InterlockedExchange(&input_quit,1);if(input_thread)CancelSynchronousIo(input_thread);
- playback_active=false;mic_active=false;mic_desired=false;set_usb_streaming(false);
+ playback_active=false;mic_active=false;aacp_mic_update(false,false,true);set_usb_streaming(false);
  // Cancels peer retry/inquiry, AACP/ATT activity and the media timer before
  // requesting OFF. Do this once; repeated power-off calls cancel BTstack's
  // internal HALTING watchdog instead of giving it time to finish.
@@ -159,7 +171,7 @@ static void poll_main(btstack_timer_source_t *timer){
  bridge_frame frame;for(unsigned i=0;i<64&&audio_bridge_pop(&frame);i++){
   bridge_seen=true;
   if(frame.type==1){if(playback_active&&volume_sync_playback_allowed())audio_slot_push_samples((const int16_t*)frame.data,frame.size/4);}
-  else if(frame.type==3){bool play=frame.data[0]!=0,mic=frame.data[1]!=0;playback_active=play;set_usb_streaming(play);if(mic!=mic_active){mic_active=mic;update_microphone();}status();}
+  else if(frame.type==3){bool play=frame.data[0]!=0,mic=frame.data[1]!=0;playback_active=play;set_usb_streaming(play);mic_active=mic;update_microphone(false);status();}
   else if(frame.type==8)volume_sync_profile_status(frame.data,frame.size,btstack_run_loop_get_time_ms());
   else if(frame.type==6) {
    audio_playback_usb_loss_counter(little_endian_read_32(frame.data,4));
@@ -169,6 +181,7 @@ static void poll_main(btstack_timer_source_t *timer){
  char line[NTPODS_COMMAND_MAX];bool have;unsigned handled=0;do{EnterCriticalSection(&input_lock);have=command_count!=0;if(have){strcpy(line,commands[command_head]);command_head=(command_head+1)%32;command_count--;}LeaveCriticalSection(&input_lock);if(have)handle_command(line);}while(!shutdown_requested&&have&&++handled<4);
  if(!shutdown_requested&&audio_auto_recovery_poll(btstack_run_loop_get_time_ms(),playback_active))shutdown_requested=true;
  if(shutdown_requested){service_shutdown(timer);return;}
+ aacp_mic_poll(btstack_run_loop_get_time_ms());
  volume_sync_poll(btstack_run_loop_get_time_ms());
  if(++status_ticks>=250){status_ticks=0;status();}
  btstack_run_loop_set_timer(timer,4);btstack_run_loop_add_timer(timer);

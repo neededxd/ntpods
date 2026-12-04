@@ -468,6 +468,9 @@ pub enum EarStatus {
     /// is *in motion* between resting states, never at rest. Callers should hold
     /// the previous state rather than act on it, to avoid false auto-pauses.
     Transitional,
+    /// Preserve unrecognized values for diagnostics without assigning a meaning.
+    /// They retain the existing non-in-ear policy until the protocol is known.
+    Unknown(u8),
 }
 
 impl EarStatus {
@@ -478,7 +481,7 @@ impl EarStatus {
             0x02 => EarStatus::InCase,
             0x03 => EarStatus::Disconnected,
             0x04 => EarStatus::Transitional,
-            _ => EarStatus::OutOfEar, // anything unexpected
+            _ => EarStatus::Unknown(b),
         }
     }
     pub fn in_ear(self) -> bool {
@@ -494,10 +497,44 @@ impl EarStatus {
 /// secondary) earbud statuses. Which physical bud is "primary" varies, so
 /// callers should treat them symmetrically (e.g. "is any bud in ear").
 pub fn parse_ear_detection(data: &[u8]) -> Option<(EarStatus, EarStatus)> {
-    if data.len() >= 8 && data[..4] == HEADER && data[4] == 0x06 {
+    if data.len() >= 8 && data[..4] == HEADER && data[4] == 0x06 && data[5] == 0 {
         Some((EarStatus::from_byte(data[6]), EarStatus::from_byte(data[7])))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod ear_detection_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_primary_secondary_states_and_unknown_values() {
+        let mut packet = [4, 0, 4, 0, 6, 0, 0, 4];
+        assert_eq!(parse_ear_detection(&packet), Some((EarStatus::InEar, EarStatus::Transitional)));
+        packet[6] = 2;
+        packet[7] = 3;
+        assert_eq!(parse_ear_detection(&packet), Some((EarStatus::InCase, EarStatus::Disconnected)));
+        packet[6] = 1;
+        packet[7] = 0xff;
+        assert_eq!(parse_ear_detection(&packet), Some((EarStatus::OutOfEar, EarStatus::Unknown(0xff))));
+        assert!(!EarStatus::Unknown(0xff).in_ear());
+        assert!(!EarStatus::Unknown(0xff).is_transitional());
+        assert!(EarStatus::Transitional.is_transitional());
+    }
+
+    #[test]
+    fn rejects_truncated_packets_and_other_sixteen_bit_opcodes() {
+        let packet = [4, 0, 4, 0, 6, 0, 0, 0];
+        for size in 0..packet.len() {
+            assert!(parse_ear_detection(&packet[..size]).is_none());
+        }
+        let mut wrong = packet;
+        wrong[0] = 0;
+        assert!(parse_ear_detection(&wrong).is_none());
+        wrong = packet;
+        wrong[5] = 1; // 0x0106 is not ear detection (0x0006).
+        assert!(parse_ear_detection(&wrong).is_none());
     }
 }
 

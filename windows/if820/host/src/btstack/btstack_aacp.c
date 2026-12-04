@@ -41,11 +41,11 @@
 #define AACP_INIT_STEP_MS     300    // upstream spaces handshake/features/notifs
 #define AACP_NOTIFY_RETRIES   4
 
-// Mic lifecycle: the ONLY trigger is the USB alt setting — main.c calls
-// aacp_mic_start()/aacp_mic_stop() when the host opens/closes the recording
-// stream. If the host opens the mic before the AACP channel is up (or the
-// channel drops mid-capture), the start is remembered and fired as soon as
-// the first control packet confirms the channel.
+// Capture demand controls local delivery. Once requested, retain the remote
+// uplink across automatic capture closes while USB playback is open: sending
+// STOP on that shared link can interrupt one ear's stereo playback. Explicit
+// disable or the end of playback still stops an unused uplink. No START is
+// permitted without demand, including after an AACP reconnect.
 
 // --- Fixed init byte sequences (verbatim from librepods) ---
 
@@ -82,9 +82,12 @@ static const uint8_t aacp_mic_stop_bytes[] = {
 
 // --- TX queue (ordered; one packet sent per CAN_SEND_NOW event) ---
 // Copy small control packets so queued ANC commands never reference stack data.
+typedef enum { MIC_COMMAND_NONE, MIC_COMMAND_START, MIC_COMMAND_STOP } mic_command;
+
 typedef struct {
     uint8_t        data[NTPODS_CONTROL_MAX];
     uint16_t       len;
+    mic_command    mic;
 } aacp_pkt_t;
 
 #define AACP_TX_QUEUE_LEN 8
@@ -118,10 +121,55 @@ static uint32_t aacp_notification_deadline;
 // type-0x58 audio SDU layout: 22-byte header, then N x [ts:u32 LE][len:u8][au].
 #define TYPE58_HEADER_LEN 22
 
-static bool aacp_mic_running = false;   // START sent, STOP not yet sent
-static bool aacp_mic_want    = false;   // host wants the mic (USB alt 1),
-                                        // start deferred until channel is up
+typedef struct {
+    bool want;         // local capture/manual demand; survives channel loss
+    bool playback;     // USB stereo alt setting
+    bool armed;        // START successfully submitted, no successful STOP
+    bool force_stop;   // explicit disable, unless another demand remains
+    bool restart;      // watchdog request; STOP is prohibited during playback
+} mic_lifecycle;
+static mic_lifecycle mic_state;
+static bool aacp_mic_running; // local delivery/watchdog, not retained uplink
+static uint32_t aacp_mic_retry_at;
 static btstack_timer_source_t aacp_mic_stats_timer;    // 1 Hz report
+
+static void mic_update_demand(mic_lifecycle *state, bool want, bool playback, bool disable){
+    state->want = want;
+    state->playback = playback;
+    if (want) state->force_stop = false;
+    else {
+        state->restart = false;
+        if (disable) state->force_stop = true;
+    }
+}
+
+static mic_command mic_next_command(const mic_lifecycle *state, bool ready){
+    if (!ready) return MIC_COMMAND_NONE;
+    if (!state->want) return state->armed && (!state->playback || state->force_stop)
+        ? MIC_COMMAND_STOP : MIC_COMMAND_NONE;
+    if (state->restart && state->armed && !state->playback) return MIC_COMMAND_STOP;
+    return !state->armed || state->restart ? MIC_COMMAND_START : MIC_COMMAND_NONE;
+}
+
+static bool mic_deliver(const mic_lifecycle *state, bool ready){
+    return ready && state->want && state->armed;
+}
+
+static void mic_command_submitted(mic_lifecycle *state, mic_command command){
+    state->armed = command == MIC_COMMAND_START;
+    state->restart = false;
+    state->force_stop = false;
+}
+
+static void mic_channel_closed(mic_lifecycle *state){
+    state->armed = false;
+    state->restart = false;
+    state->force_stop = false;
+}
+
+static void aacp_mic_update_delivery(void);
+static void aacp_mic_teardown(void);
+static void aacp_handle_audio_sdu(const uint8_t *sdu, uint16_t size);
 
 // RX statistics — cumulative since START, plus per-interval rates.
 static struct {
@@ -174,6 +222,8 @@ void aacp_init(void) {
     aacp_tx_head     = 0;
     aacp_tx_count    = 0;
     aacp_mic_running = false;
+    memset(&mic_state, 0, sizeof(mic_state));
+    aacp_mic_retry_at = 0;
 }
 
 static void aacp_do_connect(btstack_timer_source_t *ts) {
@@ -223,8 +273,6 @@ void aacp_connect(bd_addr_t addr) {
     btstack_run_loop_add_timer(&aacp_connect_timer);
 }
 
-static void aacp_mic_teardown(void);   // fwd
-
 void aacp_disconnect(void) {
     att_bridge_set_peer(aacp_addr, false);
     aacp_cancel_session_timers();
@@ -252,7 +300,7 @@ bool aacp_session_ready(void){
 // ------------------------------------------------------------------
 // TX queue
 
-static bool aacp_tx_enqueue(const uint8_t *data, uint16_t len) {
+static bool aacp_tx_enqueue_kind(const uint8_t *data, uint16_t len, mic_command mic) {
     if (!data || !len || len > sizeof(aacp_tx_queue[0].data) || (aacp_remote_mtu && len>aacp_remote_mtu)) return false;
     if (aacp_tx_count >= AACP_TX_QUEUE_LEN) {
         printf("[AACP] TX queue full, dropping %u-byte packet\n", len);
@@ -261,9 +309,14 @@ static bool aacp_tx_enqueue(const uint8_t *data, uint16_t len) {
     uint8_t slot = (uint8_t)((aacp_tx_head + aacp_tx_count) % AACP_TX_QUEUE_LEN);
     memcpy(aacp_tx_queue[slot].data, data, len);
     aacp_tx_queue[slot].len  = len;
+    aacp_tx_queue[slot].mic = mic;
     aacp_tx_count++;
     if (aacp_cid != 0 && !aacp_tx_retry_pending) l2cap_request_can_send_now_event(aacp_cid);
     return true;
+}
+
+static bool aacp_tx_enqueue(const uint8_t *data, uint16_t len){
+    return aacp_tx_enqueue_kind(data, len, MIC_COMMAND_NONE);
 }
 
 bool aacp_set_anc(uint8_t mode) {
@@ -310,6 +363,14 @@ static void aacp_tx_retry_handler(btstack_timer_source_t *timer){
 static void aacp_handle_can_send_now(void) {
     if (aacp_tx_count == 0 || aacp_tx_retry_pending) return;
     aacp_pkt_t *p = &aacp_tx_queue[aacp_tx_head];
+    // Demand may have changed while waiting for controller credits. Discard a
+    // stale lifecycle command before it touches the shared AirPods link.
+    if (p->mic != MIC_COMMAND_NONE && p->mic != mic_next_command(&mic_state, aacp_session_ready())){
+        aacp_tx_head = (uint8_t)((aacp_tx_head + 1) % AACP_TX_QUEUE_LEN);
+        aacp_tx_count--;
+        if (aacp_tx_count) l2cap_request_can_send_now_event(aacp_cid);
+        return;
+    }
     uint8_t status = l2cap_send(aacp_cid, (uint8_t *) p->data, p->len);
     if (status != ERROR_CODE_SUCCESS) {
         uint32_t now = btstack_run_loop_get_time_ms();
@@ -324,6 +385,17 @@ static void aacp_handle_can_send_now(void) {
         return;
     }
     printf("[AACP] sent %u bytes (%u queued)\n", p->len, (unsigned)(aacp_tx_count - 1));
+    // Timestamp the actual submission, including watchdog retries. The USB mic
+    // state alone only tells us when capture was requested or released.
+    if (p->len == sizeof(aacp_mic_start_bytes) && memcmp(p->data, aacp_mic_start_bytes, p->len) == 0) {
+        external_control_diagnostic("MIC command submitted: START");
+    } else if (p->len == sizeof(aacp_mic_stop_bytes) && memcmp(p->data, aacp_mic_stop_bytes, p->len) == 0) {
+        external_control_diagnostic("MIC command submitted: STOP");
+    }
+    if (p->mic != MIC_COMMAND_NONE){
+        mic_command_submitted(&mic_state, p->mic);
+        aacp_mic_update_delivery();
+    }
     // Delays start only after the preceding packet actually leaves the queue.
     uint8_t next_phase = aacp_next_init_phase(aacp_init_phase, p->data, p->len);
     if (next_phase != aacp_init_phase){
@@ -356,12 +428,13 @@ static void aacp_init_timer_handler(btstack_timer_source_t *timer){
             break;
         case AACP_INIT_SETTLING:
             aacp_init_phase = AACP_INIT_READY;
+            aacp_mic_retry_at = btstack_run_loop_get_time_ms();
             printf("[AACP] initialization settled; notifications subscribed\n");
             external_control_diagnostic("AACP initialization settled; notifications subscribed");
             aacp_notification_deadline = btstack_run_loop_get_time_ms() + 30000;
             aacp_arm_telemetry_timer(2000);
             heart_rate_set_connected(true, btstack_run_loop_get_time_ms());
-            if (aacp_mic_want && !aacp_mic_running) aacp_mic_start();
+            aacp_mic_poll(btstack_run_loop_get_time_ms());
             break;
         default:
             break;
@@ -407,6 +480,135 @@ int aacp_self_test(void){
     btstack_assert(!aacp_notification_retry_available(30000,30000,0));
     btstack_assert(aacp_notification_retry_available(UINT32_MAX-20,40,0));
     puts("AACP ordered init progression and bounded notification retries: PASS");
+
+    mic_lifecycle mic = {0};
+    // Playback alone must never start capture, even across a reconnect.
+    mic_update_demand(&mic, false, true, false);
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_NONE);
+    btstack_assert(!mic_deliver(&mic, true));
+    // Early alt-setting flaps cancel a queued/deferred START before submission.
+    mic_update_demand(&mic, true, true, false);
+    btstack_assert(mic_next_command(&mic, false) == MIC_COMMAND_NONE);
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_START);
+    btstack_assert(!mic.armed && !mic_deliver(&mic, true));
+    mic_update_demand(&mic, false, true, false);
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_NONE);
+    // A real START permits delivery; release/reopen during stereo must not
+    // submit STOP/START, including repeated true/false/true USB transitions.
+    mic_update_demand(&mic, true, true, false);
+    mic_command_submitted(&mic, MIC_COMMAND_START);
+    btstack_assert(mic_deliver(&mic, true));
+    for (unsigned i = 0; i < 3; ++i){
+        mic_update_demand(&mic, false, true, false);
+        btstack_assert(mic.armed && !mic_deliver(&mic, true));
+        btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_NONE);
+        mic_update_demand(&mic, true, true, false);
+        btstack_assert(mic_deliver(&mic, true));
+        btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_NONE);
+    }
+    // Playback closure releases a retained uplink exactly once. Failed enqueue
+    // or send cannot commit STOP: state changes only after successful submit.
+    mic_update_demand(&mic, false, true, false);
+    mic_update_demand(&mic, false, false, false);
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_STOP);
+    btstack_assert(mic.armed && mic_next_command(&mic, true) == MIC_COMMAND_STOP);
+    mic_command_submitted(&mic, MIC_COMMAND_STOP);
+    btstack_assert(!mic.armed && mic_next_command(&mic, true) == MIC_COMMAND_NONE);
+    // Explicit disable during playback stops retained capture; another real
+    // manual/automatic request takes precedence over that disable transition.
+    mic_update_demand(&mic, true, true, false);
+    mic_command_submitted(&mic, MIC_COMMAND_START);
+    mic_update_demand(&mic, false, true, true);
+    btstack_assert(!mic_deliver(&mic, true));
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_STOP);
+    mic_update_demand(&mic, true, true, true);
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_NONE);
+    // Watchdog retries START alone in playback, but retains STOP/START recovery
+    // when stereo is closed. A playback open cancels an unsent watchdog STOP.
+    mic.restart = true;
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_START);
+    mic_update_demand(&mic, true, false, false);
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_STOP);
+    mic_update_demand(&mic, true, true, false);
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_START);
+    mic_command_submitted(&mic, MIC_COMMAND_START);
+    btstack_assert(!mic.restart && mic_next_command(&mic, true) == MIC_COMMAND_NONE);
+    mic_update_demand(&mic, true, false, false);
+    mic.restart = true;
+    mic_command_submitted(&mic, MIC_COMMAND_STOP);
+    btstack_assert(!mic_deliver(&mic, true));
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_START);
+    // Channel loss preserves current demand but discards remote armed state.
+    mic_command_submitted(&mic, MIC_COMMAND_START);
+    mic_channel_closed(&mic);
+    btstack_assert(mic.want && !mic.armed && !mic_deliver(&mic, true));
+    btstack_assert(mic_next_command(&mic, false) == MIC_COMMAND_NONE);
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_START);
+    mic_update_demand(&mic, false, true, false);
+    mic_channel_closed(&mic);
+    btstack_assert(mic_next_command(&mic, true) == MIC_COMMAND_NONE);
+    // Exercise the real demux entry point: both retained and unsolicited audio
+    // must return before RX accounting/decoding/USB forwarding, even with an
+    // otherwise ready control channel. This test never opens hardware.
+    mic_lifecycle saved_mic = mic_state;
+    bool saved_connected = aacp_connected;
+    uint8_t saved_phase = aacp_init_phase;
+    uint32_t saved_sdu = mic_stats.sdu_total, saved_au = mic_stats.au_total;
+    uint8_t ignored_sdu[28] = {4, 0, 4, 0, 0x58, 0, 1, 0};
+    ignored_sdu[26] = 1;
+    aacp_connected = true;
+    aacp_init_phase = AACP_INIT_READY;
+    mic_state = mic;
+    mic_state.armed = true;
+    aacp_handle_audio_sdu(ignored_sdu, sizeof(ignored_sdu));
+    btstack_assert(mic_stats.sdu_total == saved_sdu && mic_stats.au_total == saved_au);
+    mic_state.want = true;
+    mic_state.armed = false;
+    aacp_handle_audio_sdu(ignored_sdu, sizeof(ignored_sdu));
+    btstack_assert(mic_stats.sdu_total == saved_sdu && mic_stats.au_total == saved_au);
+    // Real queue-full/retry and cancellation paths, with no CID (therefore no
+    // transport callback). Failed admission never marks the uplink armed.
+    aacp_pkt_t saved_queue[AACP_TX_QUEUE_LEN];
+    memcpy(saved_queue, aacp_tx_queue, sizeof(saved_queue));
+    uint8_t saved_head = aacp_tx_head, saved_count = aacp_tx_count;
+    uint16_t saved_cid = aacp_cid, saved_mtu = aacp_remote_mtu;
+    uint32_t saved_retry_at = aacp_mic_retry_at;
+    bool saved_retry_pending = aacp_tx_retry_pending;
+    aacp_cid = 0;
+    aacp_remote_mtu = 0;
+    aacp_tx_head = 0;
+    aacp_tx_count = AACP_TX_QUEUE_LEN;
+    aacp_mic_retry_at = 1000;
+    aacp_tx_retry_pending = false;
+    memset(aacp_tx_queue, 0, sizeof(aacp_tx_queue));
+    aacp_mic_poll(1000);
+    btstack_assert(!mic_state.armed && aacp_tx_count == AACP_TX_QUEUE_LEN);
+    aacp_tx_count = 0;
+    aacp_mic_poll(1099);
+    btstack_assert(aacp_tx_count == 0);
+    aacp_mic_poll(1100);
+    btstack_assert(aacp_tx_count == 1 && !mic_state.armed);
+    mic_update_demand(&mic_state, false, true, false);
+    aacp_handle_can_send_now(); // stale START discarded before l2cap_send()
+    btstack_assert(aacp_tx_count == 0 && !mic_state.armed);
+    mic_state.armed = true;
+    mic_update_demand(&mic_state, false, false, false);
+    aacp_mic_poll(1200);
+    btstack_assert(aacp_tx_count == 1 && mic_state.armed);
+    mic_update_demand(&mic_state, false, true, false);
+    aacp_handle_can_send_now(); // playback reopened before queued STOP
+    btstack_assert(aacp_tx_count == 0 && mic_state.armed);
+    memcpy(aacp_tx_queue, saved_queue, sizeof(saved_queue));
+    aacp_tx_head = saved_head;
+    aacp_tx_count = saved_count;
+    aacp_cid = saved_cid;
+    aacp_remote_mtu = saved_mtu;
+    aacp_mic_retry_at = saved_retry_at;
+    aacp_tx_retry_pending = saved_retry_pending;
+    mic_state = saved_mic;
+    aacp_connected = saved_connected;
+    aacp_init_phase = saved_phase;
+    puts("AACP mic demand, retained uplink, stale-command cancellation and watchdog policy: PASS");
     return 0;
 }
 
@@ -415,8 +617,10 @@ int aacp_self_test(void){
 
 // 1 Hz statistics report. Two short lines per second — safe log volume.
 // Doubles as the stream stall watchdog: no audio SDU for >2000ms while
-// capture is active → STOP + START to restart the stream.
+// capture is active. During playback recovery uses START alone: STOP can
+// disrupt the shared stereo link. No watchdog runs while delivery is paused.
 static void aacp_mic_stats_report(btstack_timer_source_t *ts) {
+    if (!aacp_mic_running || !mic_deliver(&mic_state, aacp_session_ready())) return;
     uint32_t now = btstack_run_loop_get_time_ms();
     // Covers BOTH stall cases: stream died mid-capture AND "START ignored"
     // (no SDU ever arrived — happens when START lands too soon after the
@@ -440,27 +644,36 @@ static void aacp_mic_stats_report(btstack_timer_source_t *ts) {
     mic_stats.au_interval = 0;
     mic_stats.au_bytes_interval = 0;
 
-    if (stalled && aacp_cid != 0 && aacp_connected) {
-        printf("[MIC] stall watchdog: restarting stream (STOP + START)\n");
-        aacp_tx_enqueue(aacp_mic_stop_bytes,  sizeof(aacp_mic_stop_bytes));
-        aacp_tx_enqueue(aacp_mic_start_bytes, sizeof(aacp_mic_start_bytes));
+    if (stalled && !mic_state.restart) {
+        mic_state.restart = true;
+        external_control_diagnostic(mic_state.playback
+            ? "MIC watchdog requests START retry during USB playback (no STOP)"
+            : "MIC watchdog requests STOP/START recovery without USB playback");
         mic_stats.last_sdu_ms = now;   // give the restart a fresh 2s window
     }
 
-    btstack_run_loop_set_timer(ts, 1000);
-    btstack_run_loop_add_timer(ts);
+    if (aacp_mic_running){
+        btstack_run_loop_set_timer(ts, 1000);
+        btstack_run_loop_add_timer(ts);
+    }
 }
 
-void aacp_mic_start(void) {
-    aacp_mic_want = true;
-    if (!aacp_session_ready()) {
-        printf("[MIC] start deferred — AACP channel not open yet\n");
+static void aacp_mic_update_delivery(void){
+    bool deliver = mic_deliver(&mic_state, aacp_session_ready());
+    if (deliver == aacp_mic_running) return;
+    aacp_mic_running = deliver;
+    btstack_run_loop_remove_timer(&aacp_mic_stats_timer);
+    // Drop queued host PCM and decoder/effects history at BOTH boundaries.
+    // Late SDUs are gated before decoding; they cannot refill this queue.
+    aacp_mic_pcm_reset();
+    memset(&mic_stats, 0, sizeof(mic_stats));
+    if (!deliver){
+        external_control_diagnostic(mic_state.armed && mic_state.playback && !mic_state.force_stop
+            ? "MIC delivery paused; uplink retained during USB playback"
+            : "MIC delivery paused; PCM cleared and watchdog stopped");
         return;
     }
-    if (aacp_mic_running) return;
-    aacp_mic_running = true;
 
-    memset(&mic_stats, 0, sizeof(mic_stats));
     mic_stats.au_min = 0xFFFF;
     mic_stats.last_sdu_ms = btstack_run_loop_get_time_ms();
 
@@ -470,26 +683,35 @@ void aacp_mic_start(void) {
         printf("[MIC] WARNING: decoder unavailable, continuing stats-only\n");
     }
     aacp_mic_dec_reset_stats();
-    aacp_mic_pcm_reset();   // fresh USB PCM session
+    external_control_diagnostic("MIC delivery resumed on armed uplink; fresh PCM session");
 
-    printf("[MIC] sending START (hi-res mic, AAC-ELD mono 64kHz expected)\n");
-    aacp_tx_enqueue(aacp_mic_start_bytes, sizeof(aacp_mic_start_bytes));
-
-    btstack_run_loop_remove_timer(&aacp_mic_stats_timer);
     btstack_run_loop_set_timer_handler(&aacp_mic_stats_timer, aacp_mic_stats_report);
     btstack_run_loop_set_timer(&aacp_mic_stats_timer, 1000);
     btstack_run_loop_add_timer(&aacp_mic_stats_timer);
 }
 
-void aacp_mic_stop(void) {
-    aacp_mic_want = false;
-    if (!aacp_mic_running) return;
-    printf("[MIC] sending STOP (total: %lu SDUs, %lu AUs)\n",
-           (unsigned long) mic_stats.sdu_total, (unsigned long) mic_stats.au_total);
-    if (aacp_cid != 0 && aacp_connected) {
-        aacp_tx_enqueue(aacp_mic_stop_bytes, sizeof(aacp_mic_stop_bytes));
+void aacp_mic_update(bool requested, bool playback, bool explicit_disable){
+    bool changed = mic_state.want != requested || mic_state.playback != playback;
+    mic_update_demand(&mic_state, requested, playback, explicit_disable);
+    aacp_mic_update_delivery();
+    if (changed || explicit_disable) aacp_mic_retry_at = btstack_run_loop_get_time_ms();
+    aacp_mic_poll(btstack_run_loop_get_time_ms());
+}
+
+void aacp_mic_poll(uint32_t now){
+    aacp_mic_update_delivery();
+    mic_command command = mic_next_command(&mic_state, aacp_session_ready());
+    if (command == MIC_COMMAND_NONE || (int32_t)(now - aacp_mic_retry_at) < 0) return;
+    // At most one lifecycle packet waits for transmission. The send callback
+    // validates it against current demand, and only successful l2cap_send()
+    // changes armed state. Full queues are retried by main's bounded poll.
+    for (uint8_t i = 0; i < aacp_tx_count; ++i){
+        if (aacp_tx_queue[(aacp_tx_head + i) % AACP_TX_QUEUE_LEN].mic != MIC_COMMAND_NONE) return;
     }
-    aacp_mic_teardown();
+    aacp_mic_retry_at = now + 100;
+    (void)(command == MIC_COMMAND_START
+        ? aacp_tx_enqueue_kind(aacp_mic_start_bytes, sizeof(aacp_mic_start_bytes), command)
+        : aacp_tx_enqueue_kind(aacp_mic_stop_bytes, sizeof(aacp_mic_stop_bytes), command));
 }
 
 bool aacp_mic_active(void) {
@@ -498,8 +720,11 @@ bool aacp_mic_active(void) {
 
 // Stop timers / clear state without sending anything (channel may be gone).
 static void aacp_mic_teardown(void) {
-    aacp_mic_running = false;
+    mic_channel_closed(&mic_state);
+    aacp_mic_update_delivery();
     btstack_run_loop_remove_timer(&aacp_mic_stats_timer);
+    memset(&mic_stats, 0, sizeof(mic_stats));
+    aacp_mic_retry_at = btstack_run_loop_get_time_ms();
 }
 
 // --- type-0x58 audio SDU handling (port of librepods aacp_audio.rs) ---
@@ -517,6 +742,9 @@ static bool aacp_is_audio_sdu(const uint8_t *sdu, uint16_t size) {
 // N x [timestamp:u32 LE][au_len:u8][AU bytes]. Each AU goes to the AAC-ELD
 // decoder; size statistics feed the 1 Hz report.
 static void aacp_handle_audio_sdu(const uint8_t *sdu, uint16_t size) {
+    // Privacy/lifecycle boundary: unsolicited or retained-uplink audio must
+    // never reach the decoder, effects, USB queue, or local RX statistics.
+    if (!mic_deliver(&mic_state, aacp_session_ready())) return;
     mic_stats.sdu_total++;
     mic_stats.sdu_interval++;
     if (size > mic_stats.sdu_max) mic_stats.sdu_max = size;
@@ -624,10 +852,7 @@ static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
                     printf("[AACP] control channel confirmed (first packet)\n");
                     // Host already holds the mic open (USB alt 1)? Fire the
                     // deferred START now that the channel is confirmed.
-                    if (aacp_mic_want && !aacp_mic_running) {
-                        printf("[MIC] firing deferred START\n");
-                        aacp_mic_start();
-                    }
+                    aacp_mic_poll(btstack_run_loop_get_time_ms());
                 }
             }
             break;

@@ -2331,6 +2331,7 @@ fn run_receiver(ctx: Ctx) {
                         // unlike the battery packet) and comes over AAP — so this
                         // is reliable with no BLE, hence no audio static.
                         let now = [primary, secondary];
+                        let ear_status_changed = now != prev_status;
                         for i in 0..2 {
                             if now[i] == aap::EarStatus::InCase
                                 && prev_status[i] != aap::EarStatus::InCase
@@ -2347,6 +2348,7 @@ fn run_receiver(ctx: Ctx) {
                             if primary.is_transitional() { prev_ear[0] } else { primary.in_ear() },
                             if secondary.is_transitional() { prev_ear[1] } else { secondary.in_ear() },
                         ];
+                        let mut ear_media_action = "none";
                         if new_ear != prev_ear {
                             let all_in = new_ear[0] && new_ear[1];
                             let was_wearing = prev_ear[0] || prev_ear[1];
@@ -2354,15 +2356,25 @@ fn run_receiver(ctx: Ctx) {
                                 // both back in the ears → resume what we paused
                                 if we_paused {
                                     media::play();
+                                    ear_media_action = "resume_requested";
                                     we_paused = false;
                                 }
                             } else if was_wearing && media::is_playing() {
                                 // a bud was just removed (Apple-style: pause on a
                                 // single removal, not only when both are out)
                                 media::pause();
+                                ear_media_action = "pause_requested";
                                 we_paused = true;
                             }
                             prev_ear = new_ear;
+                        }
+                        if ear_status_changed {
+                            // Primary/secondary roles can swap between physical
+                            // buds. Log transitions only, never infer left/right.
+                            log(&format!(
+                                "ears: primary={primary:?} (0x{:02x}) secondary={secondary:?} (0x{:02x}) effective_in_ear={new_ear:?} media_action={ear_media_action}",
+                                data[6], data[7]
+                            ));
                         }
                     }
                 }
@@ -2406,7 +2418,10 @@ fn run_receiver(ctx: Ctx) {
             // Did the outstanding probe get its ACK? Any inbound AAP packet counts:
             // we are asking whether the channel carries traffic at all, not which
             // reply came back.
-            if let Some((sent_at, baseline)) = probe_pending {
+            // This ANC ping/rebuild policy belongs to Windows Bluetooth only.
+            // IF820 can remain healthy without replying to an unchanged ANC
+            // setting; its host-status watchdog below owns link recovery.
+            if let Some((sent_at, baseline)) = probe_pending.filter(|_| !driver.is_if820()) {
                 if last_data > baseline {
                     probe_pending = None;
                     if probe_misses > 0 {
@@ -2430,7 +2445,7 @@ fn run_receiver(ctx: Ctx) {
                 }
             }
             // Send the next probe, but only while this host is actually playing.
-            if probe_pending.is_none() && keepalive.elapsed() >= Duration::from_secs(30) {
+            if !driver.is_if820() && probe_pending.is_none() && keepalive.elapsed() >= Duration::from_secs(30) {
                 keepalive = Instant::now();
                 let mode = ctx.state.lock().unwrap().anc;
                 if mode != 0

@@ -888,6 +888,22 @@ authentication and `Media START accepted`. Check that sound plays through both
 earbuds. For a separate negative check, use **Stop retries** before sleeping
 and verify that NTPods waits for **Connect** after wake.
 
+## Stereo playback across microphone release, 4 December 2026
+
+On an IF820 with bridge 0.2.1 and AirPods Pro 3, a 20-second test alternated a
+quiet 440 Hz tone on the left with 660 Hz on the right. It opened the Windows
+capture endpoint three seconds in and closed it three seconds later while the
+same render stream continued. On the earlier host, the listener lost the left
+tone. The test saved no microphone samples.
+
+On the updated host, Windows briefly closed and reopened capture at startup.
+The host submitted one AirPods mic START across those transitions. When
+Windows released capture at six seconds, the host stopped local delivery and
+kept the uplink armed during playback. During the 20-second check the host
+submitted no mic STOP and reported zero playback drops, underruns or send
+errors. The listener confirmed both tones stayed audible through the final
+pairs.
+
 ## Pending or unverified
 
 The physical standalone tests above used the separately retained development binary. A fresh source checkout builds the current shared host implementation for both standalone and integrated use; repeat the standalone device tests before declaring a new binary validated.

@@ -43,6 +43,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <malloc.h>
+#include <math.h>
 #include <string.h>
 #include "btstack.h"
 #include "btstack_avdtp_source.h"
@@ -78,6 +79,7 @@
 
 
 #include <aacenc_lib.h>
+#include <aacdecoder_lib.h>
 
 
 #define A2DP_CODEC_VENDOR_ID_FRAUNHOFER 0x08A9
@@ -198,6 +200,32 @@ static uint8_t sdp_avrcp_controller_service_buffer[200];
 
 static uint16_t                  media_codec_config_len;
 static uint8_t                   media_codec_config_data[AVDTP_MAX_MEDIA_CODEC_CONFIG_LEN];
+
+// Per-report-window levels of the interleaved stereo PCM handed to AAC-ELD.
+// These describe encoder input, not playback measured inside either earbud.
+typedef struct {
+    uint64_t frames, real_frames, squares[2];
+    unsigned peak[2];
+} playback_signal_t;
+
+static void playback_signal_observe(playback_signal_t *signal, const int16_t *pcm,
+                                    unsigned frames, unsigned real_frames) {
+    signal->frames += frames;
+    signal->real_frames += real_frames;
+    for (unsigned i = 0; i < frames; ++i) {
+        int left = pcm[i * 2], right = pcm[i * 2 + 1];
+        unsigned left_peak = (unsigned)(left < 0 ? -left : left);
+        unsigned right_peak = (unsigned)(right < 0 ? -right : right);
+        signal->squares[0] += (uint32_t)(left * left);
+        signal->squares[1] += (uint32_t)(right * right);
+        if (left_peak > signal->peak[0]) signal->peak[0] = left_peak;
+        if (right_peak > signal->peak[1]) signal->peak[1] = right_peak;
+    }
+}
+
+static unsigned playback_signal_rms(const playback_signal_t *signal, unsigned channel) {
+    return signal->frames ? (unsigned)sqrt((double)signal->squares[channel] / (double)signal->frames) : 0;
+}
 
 static struct {
     avdtp_sep_t  sep;
@@ -341,6 +369,7 @@ static struct {
     uint64_t paused_discarded, start_discarded, bridge_start_discarded;
     uint32_t sent, send_errors, timer_gap_max, report_at, report_until;
     uint32_t send_wait_max, debt_peak_frames;
+    playback_signal_t signal;
 } playback_stats;
 static media_send_wait_t media_send_wait;
 // Recovery backoff survives queue resets and Bluetooth reconnection.
@@ -812,6 +841,23 @@ static void audio_slot_release(uint8_t slot_idx) {
 }
 
 int audio_slot_buffer_self_test(void){
+    // Independent channels, signed full scale, fragmented input and synthetic
+    // silence must produce unambiguous per-window encoder input measurements.
+    const int16_t levels[] = {32767,0, -32768,0, 0,1000, 0,-1000};
+    playback_signal_t signal = {0}, fragmented = {0};
+    playback_signal_observe(&signal, levels, 4, 3);
+    playback_signal_observe(&fragmented, levels, 2, 2);
+    playback_signal_observe(&fragmented, levels + 4, 2, 1);
+    btstack_assert(signal.frames == 4 && signal.real_frames == 3);
+    btstack_assert(signal.squares[0] == UINT64_C(2147418113) && signal.squares[1] == 2000000);
+    btstack_assert(signal.peak[0] == 32768 && signal.peak[1] == 1000);
+    btstack_assert(playback_signal_rms(&signal, 0) == 23170 && playback_signal_rms(&signal, 1) == 707);
+    btstack_assert(memcmp(&signal, &fragmented, sizeof(signal)) == 0);
+    const int16_t silence[960] = {0};
+    playback_signal_observe(&signal, silence, 480, 0);
+    btstack_assert(signal.frames == 484 && signal.real_frames == 3 && signal.peak[0] == 32768);
+    memset(&signal, 0, sizeof(signal));
+    btstack_assert(playback_signal_rms(&signal, 0) == 0 && playback_signal_rms(&signal, 1) == 0);
     int16_t pcm[960];
     uint8_t slot;
     const unsigned prefill_frames = AUDIO_PLAYBACK_PREFILL_MS / 10;
@@ -1034,15 +1080,22 @@ static void report_playback_statistics(uint32_t now){
     playback_stats.report_at = now;
     unsigned queued_ms = (unsigned)((queue_get_level(&ready_queue) * (slot_frame_int16 / 2)
                            + (filling_slot_valid ? filling_offset / 2 : 0)) * 1000u / a2dp_sample_rate());
-    printf("[PLAY] input=%llu consumed=%llu drop=%llu underrun=%llu prefill=%llu queue=%u RTP=%u send_errors=%u timer_gap_max=%ums queued_ms=%u\n",
+    unsigned left_rms = playback_signal_rms(&playback_stats.signal, 0);
+    unsigned right_rms = playback_signal_rms(&playback_stats.signal, 1);
+    printf("[PLAY] input=%llu consumed=%llu drop=%llu underrun=%llu prefill=%llu queue=%u RTP=%u send_errors=%u timer_gap_max=%ums queued_ms=%u pcm_frames=%llu pcm_real=%llu rms=%u/%u peak=%u/%u\n",
            (unsigned long long)playback_stats.received, (unsigned long long)playback_stats.consumed,
            (unsigned long long)playback_stats.dropped, (unsigned long long)playback_stats.underrun,
            (unsigned long long)playback_stats.priming, queue_get_level(&ready_queue),
-           playback_stats.sent, playback_stats.send_errors, playback_stats.timer_gap_max, queued_ms);
-    external_control_diagnostic("PLAY input=%llu consumed=%llu drop=%llu underrun=%llu queue=%u RTP=%u send_errors=%u timer_gap_max=%ums queued_ms=%u",
+           playback_stats.sent, playback_stats.send_errors, playback_stats.timer_gap_max, queued_ms,
+           (unsigned long long)playback_stats.signal.frames, (unsigned long long)playback_stats.signal.real_frames,
+           left_rms, right_rms, playback_stats.signal.peak[0], playback_stats.signal.peak[1]);
+    external_control_diagnostic("PLAY input=%llu consumed=%llu drop=%llu underrun=%llu queue=%u RTP=%u send_errors=%u timer_gap_max=%ums queued_ms=%u pcm_frames=%llu pcm_real=%llu rms=%u/%u peak=%u/%u",
            (unsigned long long)playback_stats.received,(unsigned long long)playback_stats.consumed,
            (unsigned long long)playback_stats.dropped,(unsigned long long)playback_stats.underrun,
-           queue_get_level(&ready_queue),playback_stats.sent,playback_stats.send_errors,playback_stats.timer_gap_max,queued_ms);
+           queue_get_level(&ready_queue),playback_stats.sent,playback_stats.send_errors,playback_stats.timer_gap_max,queued_ms,
+           (unsigned long long)playback_stats.signal.frames, (unsigned long long)playback_stats.signal.real_frames,
+           left_rms, right_rms, playback_stats.signal.peak[0], playback_stats.signal.peak[1]);
+    memset(&playback_stats.signal, 0, sizeof(playback_stats.signal));
     // Separate intentional paused/start-boundary discards from overflow loss.
     // Bridge frames are discarded before received is incremented above.
     external_control_diagnostic("PLAY boundaries paused_drop=%llu start_drop=%llu bridge_start_drop=%llu",
@@ -1201,7 +1254,11 @@ static int fill_aac_audio_buffer(a2dp_media_sending_context_t *context) {
         out_buf.bufSizes     = &out_size;
         AACENC_ERROR err;
 
-        if (cur_codec == 4) playback_probe_encode(slot_pool[slot_idx].input_frame_start, slot_pool[slot_idx].input_frames);
+        if (cur_codec == 4) {
+            playback_probe_encode(slot_pool[slot_idx].input_frame_start, slot_pool[slot_idx].input_frames);
+            playback_signal_observe(&playback_stats.signal, slot_pool[slot_idx].data,
+                num_audio_samples_per_aac_buffer, slot_pool[slot_idx].input_frames);
+        }
         if ((err = aacEncEncode(handleAAC, &in_buf, &out_buf, &in_args, &out_args)) != AACENC_OK) {
             printf("Error in AAC encoding %d, storage=%d/%d, out_size=%d\n",
                    err, context->codec_storage_count, (int)sizeof(context->codec_storage), out_size);
@@ -1248,9 +1305,58 @@ static int fill_aac_audio_buffer(a2dp_media_sending_context_t *context) {
 // encoder, without starting Bluetooth or opening any device. The separate
 // packetizer regression decodes the same class of deterministic access units.
 void aaceld_test_make_pcm(unsigned n, uint32_t *random, int16_t pcm[960]);
+
+typedef struct {
+    double total[3][2], tone_1000[3][2], tone_3000[3][2];
+    unsigned frames[3];
+} stereo_fixture_energy_t;
+
+static void stereo_fixture_pcm(unsigned frame, int16_t pcm[960]) {
+    unsigned phase = frame / 100;
+    for (unsigned i = 0; i < 480; ++i) {
+        pcm[i * 2] = phase == 1 ? 0 : (int16_t)(12000 * sin(i * 6.283185307179586 / 48));
+        pcm[i * 2 + 1] = phase == 0 ? 0 : (int16_t)(8000 * sin(i * 6.283185307179586 / 16));
+    }
+}
+
+// Analyze the decoded production packet bytes. Phase-independent tone energy
+// accommodates codec delay without accepting a channel swap, downmix or mute.
+static bool stereo_fixture_receive(HANDLE_AACDECODER decoder, UCHAR *bytes, UINT size,
+                                    unsigned frame, stereo_fixture_energy_t *energy) {
+    UCHAR *data[] = {bytes}; UINT sizes[] = {size}, remaining = size;
+    int16_t pcm[960];
+    if (aacDecoder_Fill(decoder, data, sizes, &remaining) != AAC_DEC_OK || remaining ||
+        aacDecoder_DecodeFrame(decoder, pcm, 960, 0) != AAC_DEC_OK) return false;
+    CStreamInfo *info = aacDecoder_GetStreamInfo(decoder);
+    if (!info || info->numChannels != 2 || info->sampleRate != 48000 || info->frameSize != 480) return false;
+    unsigned phase = frame / 100;
+    if (phase >= 3) return false;
+    if (frame % 100 < 12) return true; // Exclude startup and phase-transition transients.
+    double re[2][2] = {{0}}, im[2][2] = {{0}};
+    for (unsigned i = 0; i < 480; ++i) {
+        double angles[] = {i * 6.283185307179586 / 48, i * 6.283185307179586 / 16};
+        for (unsigned channel = 0; channel < 2; ++channel) {
+            double sample = pcm[i * 2 + channel];
+            energy->total[phase][channel] += sample * sample;
+            for (unsigned tone = 0; tone < 2; ++tone) {
+                re[channel][tone] += sample * cos(angles[tone]);
+                im[channel][tone] += sample * sin(angles[tone]);
+            }
+        }
+    }
+    for (unsigned channel = 0; channel < 2; ++channel) {
+        energy->tone_1000[phase][channel] += (re[channel][0] * re[channel][0] + im[channel][0] * im[channel][0]) / 240;
+        energy->tone_3000[phase][channel] += (re[channel][1] * re[channel][1] + im[channel][1] * im[channel][1]) / 240;
+    }
+    energy->frames[phase]++;
+    return true;
+}
+
 int aaceld_production_fill_self_test(void) {
     int result = 0;
     HANDLE_AACENCODER reference = NULL;
+    HANDLE_AACDECODER stereo_decoder = NULL;
+    stereo_fixture_energy_t stereo_energy = {0};
     uint8_t expected[16][1536]; uint16_t expected_size[16];
     int16_t pcm[960];
     uint8_t reference_bytes[1536];
@@ -1269,8 +1375,8 @@ int aaceld_production_fill_self_test(void) {
         {AACENC_CHANNELMODE,MODE_2}, {AACENC_GRANULE_LENGTH,480}, {AACENC_SBR_MODE,0},
         {AACENC_BITRATEMODE,0}, {AACENC_AFTERBURNER,0}, {AACENC_TRANSMUX,TT_MP4_RAW}
     };
-    for (unsigned pass = 0; pass < 3; ++pass) {
-        aaceld_frames_per_packet = pass == 2 ? 1 : 3;
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        aaceld_frames_per_packet = pass >= 2 ? 1 : 3;
         FILL_CHECK(aacEncOpen(&handleAAC, 0x01, 2) == AACENC_OK);
         FILL_CHECK(aacEncOpen(&reference, 0x01, 2) == AACENC_OK);
         for (unsigned p = 0; p < sizeof(params)/sizeof(params[0]); ++p) {
@@ -1280,6 +1386,12 @@ int aaceld_production_fill_self_test(void) {
         FILL_CHECK(aacEncEncode(handleAAC, NULL, NULL, NULL, NULL) == AACENC_OK);
         FILL_CHECK(aacEncEncode(reference, NULL, NULL, NULL, NULL) == AACENC_OK);
         FILL_CHECK(aacEncInfo(handleAAC, &aacinf) == AACENC_OK);
+        if (pass == 3) {
+            stereo_decoder = aacDecoder_Open(TT_MP4_RAW, 1);
+            FILL_CHECK(stereo_decoder != NULL);
+            UCHAR *asc[] = {aacinf.confBuf}; UINT asc_size[] = {aacinf.confSize};
+            FILL_CHECK(aacDecoder_ConfigRaw(stereo_decoder, asc, asc_size) == AAC_DEC_OK);
+        }
         cur_codec = 4; current_sample_rate = 48000; acc_num_simples = 480;
         audio_slot_queue_init(); audio_slot_queue_configure_with_count(480, AUDIO_SLOT_COUNT_ELD);
         playback_priming = false; is_usb_streaming = true; is_streaming = true;
@@ -1288,10 +1400,11 @@ int aaceld_production_fill_self_test(void) {
         context.max_media_payload_size = pass == 1 ? 384 : 986;
         aaceld_pending_reset(); aaceld_frame_sequence = 1;
         uint32_t random = 0x12345678;
-        unsigned produced = 0, received = 0, count = pass == 1 ? 10 : 6000;
+        unsigned produced = 0, received = 0, count = pass == 1 ? 10 : pass == 3 ? 300 : 6000;
         for (unsigned n = 0; n < count + 8; ++n) {
             if (n < count) {
-                aaceld_test_make_pcm(n, &random, pcm);
+                if (pass == 3) stereo_fixture_pcm(n, pcm);
+                else aaceld_test_make_pcm(n, &random, pcm);
                 if (pass == 1) memset(pcm, 0, sizeof(pcm));
                 void *input = pcm, *output = reference_bytes;
                 int in_id = IN_AUDIO_DATA, out_id = OUT_BITSTREAM_DATA, in_size = sizeof(pcm), out_size = sizeof(reference_bytes), in_element = 2, out_element = 1;
@@ -1323,6 +1436,8 @@ int aaceld_production_fill_self_test(void) {
                     FILL_CHECK(sequence == ((received + 1) & 0x0fff) && received < produced);
                     FILL_CHECK(size == expected_size[received % 16] && size <= context.codec_storage_count - offset);
                     FILL_CHECK(memcmp(context.codec_storage + offset, expected[received % 16], size) == 0);
+                    if (pass == 3) FILL_CHECK(stereo_fixture_receive(stereo_decoder,
+                        context.codec_storage + offset, size, received, &stereo_energy));
                     received++; packet_frames++; offset += size;
                 }
                 FILL_CHECK(packet_frames == context.codec_num_frames);
@@ -1333,12 +1448,33 @@ int aaceld_production_fill_self_test(void) {
         }
         FILL_CHECK(received == produced && !aaceld_pending_size && !context.samples_ready);
         FILL_CHECK(playback_stats.consumed == count * 480 && !playback_stats.dropped && !playback_stats.underrun);
+        FILL_CHECK(playback_stats.signal.frames == count * 480 && playback_stats.signal.real_frames == count * 480);
         FILL_CHECK(context.rtp_timestamp == received * 480 && queue_get_level(&ready_queue) == 0);
+        if (stereo_decoder) { aacDecoder_Close(stereo_decoder); stereo_decoder = NULL; }
         aacEncClose(&reference); aacEncClose(&handleAAC);
     }
+    for (unsigned phase = 0; phase < 3; ++phase) {
+        FILL_CHECK(stereo_energy.frames[phase] >= 80);
+        if (phase != 1) {
+            FILL_CHECK(stereo_energy.total[phase][0] > 1e11);
+            FILL_CHECK(stereo_energy.tone_1000[phase][0] > stereo_energy.total[phase][0] * .9);
+            FILL_CHECK(stereo_energy.tone_3000[phase][0] < stereo_energy.total[phase][0] * .01);
+        }
+        if (phase != 0) {
+            FILL_CHECK(stereo_energy.total[phase][1] > 1e11);
+            FILL_CHECK(stereo_energy.tone_3000[phase][1] > stereo_energy.total[phase][1] * .9);
+            FILL_CHECK(stereo_energy.tone_1000[phase][1] < stereo_energy.total[phase][1] * .01);
+        }
+    }
+    FILL_CHECK(stereo_energy.total[0][1] < stereo_energy.total[0][0] * .001);
+    FILL_CHECK(stereo_energy.total[1][0] < stereo_energy.total[1][1] * .001);
+    FILL_CHECK(stereo_energy.total[2][1] > stereo_energy.total[2][0] * .25 &&
+               stereo_energy.total[2][1] < stereo_energy.total[2][0] * .7);
+    puts("AAC-ELD production stereo: left-only 1kHz, right-only 3kHz, distinct dual-channel PCM/packet decode: PASS");
     FILL_CHECK(carries > 0);
     puts("AAC-ELD production fill: deferred AU/pacing/PCM order and small negotiated payload: PASS");
 fill_done:
+    if (stereo_decoder) aacDecoder_Close(stereo_decoder);
     if (reference) aacEncClose(&reference);
     if (handleAAC) aacEncClose(&handleAAC);
     aaceld_pending_reset(); cur_codec = saved_codec;
